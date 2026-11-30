@@ -1,6 +1,6 @@
 # Local Inference: The Hub
 
-*First spec of the [local inference](roadmap/local-inference.md) epic. Its work order will be `local-inference-hub-work-order.md`. Calls marked **(proposed)** are the design agent's and have not yet been confirmed by Michael; everything else was decided in the design session.*
+*First spec of the [local inference](roadmap/local-inference.md) epic. Its work order will be `local-inference-hub-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
 
 ## What This Is
 
@@ -40,11 +40,23 @@ providers:
 
 A declaration replaces discovery for that endpoint rather than adding to it, so the answer to "why did this request go there" is always readable from one place. When a declared endpoint's own listing disagrees with its declaration, the hub says so in status and in the log, and keeps to the declaration. Merging the two was considered and set aside for that reason.
 
-A declared endpoint's models stay in the catalog while the endpoint is unhealthy. That is what lets the hub say a model is known but unavailable, and it is what the next spec needs in order to know what a stopped engine would serve.
+An endpoint's models stay in the catalog while the endpoint is unhealthy. For a declared endpoint that is its declaration. For a discovered one it is the last list the probe saw, held in memory: the next successful probe corrects it, and an endpoint that has been down since the hub started has none. That is what lets the hub say a model is known but unavailable, and a declaration is what the next spec needs in order to know what a stopped engine would serve.
 
 The endpoints serving a given model id form that model's *pool*. Inside a pool nothing changes: weighted rotation, health, and failover on network errors work as they do today, scoped to the pool's members. The single-`base_url` form of the local provider is a pool of one, not a separate path.
 
 The catalog is the only way a request reaches a local endpoint. Chat completions, streams, and the embedding and classifier calls made on the hub's own behalf all select through it.
+
+## Reaching an Endpoint
+
+The hub reaches a local endpoint in one of two ways, and the next spec's harnesses are reached in the same ways.
+
+Over zrok, the endpoint is named by a share's token. The overlay encrypts the connection and identifies both ends, so nobody issues a certificate. The gateway does this today.
+
+By URL, plain or `https`. Today an `https` endpoint works only when its certificate chains to an authority the hub's system already trusts, and the gateway has no TLS settings of its own. This spec adds both halves, as one rule for the whole binary. Anywhere a URL is accepted, the certificate authority to trust can be named, which is what a lab's own certificates need. Anything the binary listens on can be given a certificate and key. So the hub's own door can be served over `https` on a LAN, the `status` command can be told which authority to trust, and the next spec's harness serves the same way.
+
+The example deployment is assumed, for now, to use zrok between the hub and its hosts. That is not settled. It means a share in front of each engine, run on the engine's host by zrok's own command.
+
+The examples in this spec name endpoints by URL for readability. An endpoint reached over zrok names a share's token instead. Nothing about the catalog or routing depends on which is used.
 
 ## Routing a Request
 
@@ -60,9 +72,11 @@ The third step is a deliberate change. Today any name that isn't a hosted prefix
 
 There are two refusals, both OpenAI-shaped and both originating at the hub. A model the catalog doesn't hold is a 404 `not_found_error`. A model the catalog holds, with no endpoint able to serve it, is a 503 `service_unavailable` naming the model and the reason. Refusals are counted for the status surface and, like every request rejected before dispatch today, write no usage record.
 
-When every member of a pool is marked unhealthy, the hub still makes one attempt before answering 503, as it does today for the whole pool. Health marks can lag recovery by minutes under probe backoff, and a pool of one is the common case in a lab. **(proposed)**
+When every member of a pool is marked unhealthy, the hub still makes one attempt before answering 503, as it does today for the whole pool. Health marks can lag recovery by minutes under probe backoff, and a pool of one is the common case in a lab.
 
-`/v1/models` is answered from the catalog: the local models a request would succeed for right now, plus the hosted providers' lists and `auto` as today. It no longer queries every endpoint on each call. **(proposed)**
+`/v1/models` is answered from the catalog: every local model the catalog holds, whether or not it is servable at that moment, plus the hosted providers' lists and `auto` as today. It no longer queries every endpoint on each call.
+
+A model whose engine is down stays on the list, and a request for it gets the 503 above, which can say why. A list cannot. An earlier draft listed only what a request would succeed for right now. That was set aside because a model would vanish from an assistant's picker, with no explanation, whenever its engine was stopped.
 
 ## The Status Surface
 
@@ -74,11 +88,11 @@ The *window* is a bounded history held in memory. Per endpoint and per model it 
 
 The *request feed* is the most recent requests, each carrying what a usage record carries plus the endpoint that served it and its timing.
 
-Everything is measured once. The hub already has a single point where each completed request is metered. That point gains the serving endpoint, time to first token, and tokens per second, and it feeds all three outputs: the Prometheus instruments, the usage records, and the window. There is no second measurement path. **(proposed)**
+Everything is measured once. The hub already has a single point where each completed request is metered. That point gains the serving endpoint, time to first token, and tokens per second, and it feeds all three outputs: the Prometheus instruments, the usage records, and the window. There is no second measurement path.
 
 The surface lives under its own path prefix beside `/v1`, on the same listeners; `/gateway/v1` is the working name. No OpenAI route or response changes shape, and the serving endpoint is not added to a completion.
 
-The surface returns data, not presentation. Rendering belongs to its readers. The first reader is a small `llm-gateway status` command **(proposed)**; the second will be the desktop client.
+The surface returns data, not presentation. Rendering belongs to its readers. The first reader is a small `llm-gateway status` command; the second is the desktop client.
 
 ## Levels
 
@@ -107,7 +121,7 @@ api_keys:
 
 Root comes only from the gateway's own config, never from a file or HTTP key source, so a remote key source cannot mint an owner. This spec extends the same rule to read-only: source records cannot carry a level at all. That leaves the published key-source contract untouched. The cost is that adding or removing a read-only key means a restart, which also empties the window.
 
-With authentication disabled the gateway is open, as today, and every caller is treated as read-only. The root views need keys enabled. **(proposed)**
+With authentication disabled the gateway is open, as today, and every caller is treated as read-only. The root views need keys enabled.
 
 `/metrics` is left as it is: exempt from authentication, and off unless the operator enables it. That leaves a known gap. With the exporter on, anyone who can reach the door can read per-key counters, a guest included. This is an accepted residual; the Deferred section says why it isn't closed here.
 
@@ -132,9 +146,10 @@ Each line is a boundary, the call, why, and what would reopen it.
 - **Status data and its rendering.** Separate. The hub returns data and never formats for display, because two readers are planned from the start. Nothing foreseeable reopens this.
 - **The catalog as the only route to a local endpoint.** Enforced. Chat, streams, embeddings, and the classifier all select through it; a second selection path is how the model-blind rotation came to exist twice. Nothing foreseeable reopens this.
 - **The OpenAI front door.** Enforced. The gateway-native surface lives under its own prefix and no OpenAI route or response gains a field. The `openai-front-door` quality needs a boundary statement for a gateway-native surface; that edit is Michael's, in terminus-canon.
-- **One metering point.** Enforced. Instruments, usage records, and the window are fed from the same measurement. **(proposed)**
+- **The transport to an endpoint.** One rule, shared with harnesses: a zrok share, or a URL. An overlay is carried in the HTTP client's transport, as `overlay-in-the-transport` requires, and trusting a named certificate authority is a property of that same transport. Nothing above it knows which is in use.
+- **One metering point.** Enforced. Instruments, usage records, and the window are fed from the same measurement.
 - **The permission check's position.** Unchanged. Choosing an endpoint inside a pool is not model resolution; the model that runs is the model that was checked. This follows `deny-not-reroute`.
-- **Status wire types and the model behind them.** Separate. The catalog and the status content know nothing of how they are served, and the new surface's wire types are bound with `dd` from the start rather than grown on the `providers` package's `encoding/json` types. **(proposed)**
+- **Status wire types and the model behind them.** Separate. The catalog and the status content know nothing of how they are served, and the new surface's wire types are bound with `dd` from the start rather than grown on the `providers` package's `encoding/json` types.
 - **Errors by tier.** At boot, a malformed declaration, a duplicate endpoint name, or an unknown level fails startup with a directed error. On the request path, a refusal is an OpenAI-shaped 404 or 503 and never ends the process. In the probe loop, failures are logged and the loop continues. A declaration mismatch is a status-visible warning and never a boot failure, since a backend may simply be down at boot.
 - **One door, level on the key.** Fused. The owner is assumed to be the only root user, so a separate control door buys nothing yet. Reopen when root is offered over a public share.
 - **Where elevated levels come from.** Config only, for root and read-only alike. A remote key source must not be able to mint an owner, and keeping levels out of source records leaves the published key-source contract untouched. Reopen when keys above consumer need to change without a restart, or need to come from a management plane.
@@ -147,7 +162,14 @@ A model name that no local endpoint serves and no hosted prefix matches is refus
 
 A locally served model wins over a hosted prefix.
 
-`/v1/models` reflects what is servable now, where it used to be the union of whatever the healthy endpoints listed at the moment of the call.
+`/v1/models` lists what the catalog holds, including a model whose endpoint is down, where it used to be the union of whatever the healthy endpoints listed at the moment of the call.
+
+## What Has To Be Tried First
+
+Two things this design leans on have been read about and not tried. Both arise only if endpoints are reached over zrok.
+
+- What the hub sees from an engine that is down behind a share. By URL a stopped engine refuses the connection. The hub treats that as a network failure, and the request moves to the pool's other engine. A zrok proxy share answers 502 for a target that is down, which the hub would take as the engine's own answer and not move. zrok's tunnel mode may behave like the refused connection. The scenario "an engine stopped by hand" depends on the answer, and so may the `failover-network-only` quality.
+- That an access to a persistent share can be created while the share's host is down. The hub starting with a host down depends on it.
 
 ## Deferred (and Why)
 
@@ -155,7 +177,7 @@ A locally served model wins over a hosted prefix.
 - **Catalog aliases.** Both engines in the lab report the same model id. An alias would be a new resolution step that must land before the permission check, so it waits for a case that needs it.
 - **Per-key filtering of `/v1/models`.** Already carded. The catalog makes it cheap, and the guest scenario would benefit, but the hub is provable without it.
 - **Embeddings and transcription routes for clients.** The 2080ti's services are inventory, not part of the example. Internal embedding calls for semantic routing do obey the catalog.
-- **Booting without overlay-dialed backends.** Only an overlay-dialed endpoint can fail the boot, and the lab has none. Building it would also need an amendment to `explicit-config-fails-loud`.
+- **Booting without overlay-dialed backends.** Only an overlay-dialed endpoint can fail the boot. If the example's endpoints are reached over zrok they are persistent shares, which exist at zrok whether or not their host is up, so a host being down should not stop the hub starting. A wrong token or an unreachable zrok service still does. Building more than that would also need an amendment to `explicit-config-fails-loud`.
 - **A persistent store for history.** The in-memory window is enough to prove the surface.
 - **Pushed status updates.** Polling serves a command-line reader, and the [desktop client](local-inference-client.md) polls too.
 - **Authentication on `/metrics`.** The levels are a ladder, and a scraper wants per-key numbers without control, which the ladder doesn't express. Left as the residual named above.

@@ -1,6 +1,6 @@
 # Local Inference: Harness and Control
 
-*Second spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](local-inference-hub.md). Its work order will be `local-inference-harness-work-order.md`. Calls marked **(proposed)** are the design agent's and have not yet been confirmed by Michael; everything else was decided in the design session.*
+*Second spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](local-inference-hub.md). Its work order will be `local-inference-harness-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
 
 ## What This Is
 
@@ -39,7 +39,7 @@ Systemd user units are the only runner built here. But the seam is drawn now, be
 
 One rule binds any runner, present or future. It starts and stops something already defined on the host. It never assembles what to run from a request. That is the "names and verbs, never commands" property again, and it is what keeps a container runner from becoming a way to launch arbitrary images.
 
-An engine that omits `gpus` is taken to occupy every GPU on its host, so any claim there stops it. **(proposed)**
+An engine that omits `gpus` is taken to occupy every GPU on its host, so any claim there stops it. An engine that uses no GPU says so with an empty list.
 
 The hub declares which harnesses exist and which endpoint each engine stands behind:
 
@@ -63,15 +63,19 @@ providers:
 
 The division is deliberate. The hub's config says what the lab *is*: its endpoints, and which engine is behind each. A harness's config says what may be *done* on its host. Neither repeats the other.
 
-An endpoint linked to an engine must declare its `models`. Discovery only works while an engine runs, and the hub has to know what a stopped engine would serve. **(proposed)**
+An endpoint linked to an engine must declare its `models`. The hub remembers what it last saw an endpoint list, but only until it restarts, and it has to know what a stopped or claimed engine would serve even when it has never seen that engine run.
 
 An engine needs no endpoint. Whisper on the 2080ti has no route through the gateway, but declared to its harness it can still be seen, stopped, started, and claimed around.
 
 The runner stays inside the harness. The hub, the status surface, and every reader speak of engines and their states, and never of units or containers.
 
-The hub dials each harness, the way it dials an endpoint, and a harness can be reached by any transport an endpoint can. The two share a token. On a LAN that token travels over plain HTTP, as inference already does; anything off the LAN belongs on the overlay. **(proposed)**
+The hub dials each harness, the way it dials an endpoint, and a harness is reached in the same ways an endpoint is: over zrok, or by URL. The two share a token, whatever the transport.
 
-The harness is a mode of the same binary, run as a user unit of the account that owns the engines, so `systemctl --user` simply works. **(proposed)**
+Over zrok the harness serves on a share of its own and opens no port on the LAN. By `https` URL it serves with a certificate and key it is given, and the hub is told which authority to trust, as the hub spec describes for endpoints. Serving with a certificate is new to the gateway, and the hub spec's rule gives it to every listener the binary opens. By plain `http` URL the token travels in the clear, as inference on a LAN already does.
+
+The example deployment is assumed, for now, to use zrok between the hub and its hosts. That is not settled. The examples above name the harness by URL for readability.
+
+The harness is a mode of the same binary, run as a user unit of the account that owns the engines, so `systemctl --user` simply works.
 
 ## What the Harness Reports
 
@@ -159,7 +163,7 @@ If an engine will not stop, the claim is held anyway and the conflict is reporte
 
 Control needs a root key. With authentication disabled there is no root, and so no control at all.
 
-A read-only key sees hosts, GPUs, engines, their states, and that a GPU is claimed and since when. It does not see who claimed it, the note, or who started and stopped what; those name people, and names stay with root, as in the hub spec. A consumer whose model is unavailable is told that the GPU is claimed and since when, and no more. **(proposed)**
+A read-only key sees hosts, GPUs, engines, their states, and that a GPU is claimed and since when. It does not see who claimed it, the note, or who started and stopped what; those name people, and names stay with root, as in the hub spec. A consumer whose model is unavailable is told that the GPU is claimed and since when, and no more.
 
 At the machine, anyone who can run the harness's own command as the engine-owning account may claim and release. Being logged in as that account is its own authority.
 
@@ -196,14 +200,14 @@ A harness that cannot be reached is shown as unreachable. Its engines' states be
 Each line is a boundary, the call, why, and what would reopen it.
 
 - **Names and verbs, never commands.** Enforced. The harness acts only on engines and GPUs its own config declares, and nothing from a request reaches a shell. This is the property that makes it safe to install. Nothing foreseeable reopens it.
-- **The harness and the inference path.** Separate. The hub dials engines directly; the harness only controls and reports, so its failure cannot take inference down. Reopen if a host must be reached through a single overlay share for both.
+- **The harness and the inference path.** Separate. The hub dials engines directly; the harness only controls and reports, so its failure cannot take inference down. Where a host is reached over zrok, its engine and its harness each have a share of their own, so this holds. Reopen if a host must be reached through a single overlay share for both.
 - **Who owns a claim.** The host. The hub requests and reflects, and holds no claim state. Nothing foreseeable reopens it.
 - **Who owns the grace period.** The harness, with the hub cooperating by reporting idleness. One mechanism then serves claims from the hub and claims at the machine.
 - **The runner and everything above it.** Separate, and drawn now with one implementation. Systemd user units are the only runner built; containers are expected next if this merges, so the engine declaration names its runner, the engine states are runner-neutral, and unit names never leave the harness. Any runner starts and stops only what the host already defines.
 - **What the lab is, and what may be done to it.** Separate. Topology is the hub's config; permission is each harness's.
-- **Harness wire types and the model behind them.** Separate, and bound with `dd` from the start, as the hub spec decides for its own surface. **(proposed)**
+- **Harness wire types and the model behind them.** Separate, and bound with `dd` from the start, as the hub spec decides for its own surface.
 - **Enforcement of a claim.** At a start request and at harness startup; reported, not enforced, against a person at the machine.
-- **Errors by tier.** At boot, the hub refuses an endpoint that names an unknown harness or a linked endpoint with no declared models, and a harness refuses a declared unit that does not exist. On the control path, a refused or failed verb is an error to the caller that names the reason, and never ends either process. In the polling loop, an unreachable harness is logged and shown, and the loop continues. On the inference path, a harness failure changes nothing.
+- **Errors by tier.** At boot, the hub refuses an endpoint that names an unknown harness or a linked endpoint with no declared models, and a harness refuses a declared unit that does not exist, or a certificate it is given and cannot load. On the control path, a refused or failed verb is an error to the caller that names the reason, and never ends either process. In the polling loop, an unreachable harness is logged and shown, and the loop continues. On the inference path, a harness failure changes nothing.
 - **One door, and public shares.** Control rides the inference door at root level. A gateway with a harness configured refuses a public share. Reopen when someone needs both, which is when a separate control door earns its place.
 
 ## Deferred (and Why)
@@ -216,7 +220,7 @@ Each line is a boundary, the call, why, and what would reopen it.
 - **Other runners.** Docker containers and similar are expected if this merges; system units, launchd, and Windows services are further out. The lab is systemd user units throughout, so only that runner is built. One question waits for the container runner: access to the Docker daemon is ordinarily equivalent to root on the host, so the harness's unprivileged footing has to be reconsidered there.
 - **GPU reporting beyond NVIDIA.**
 - **A harness that dials the hub.** It would reach hosts behind NAT without an overlay, at the cost of an inbound door and harness identity on the hub. The hub dials.
-- **Stronger authentication between hub and harness.** A shared token is enough on a LAN that already carries unauthenticated inference.
+- **Stronger authentication between hub and harness.** The shared token is the authentication on every transport, and zrok or `https` protects it on the way. Certificates that identify the hub to the harness are not built.
 - **Control of the hub's own state.** Taking an unlinked endpoint out of rotation, changing weights, managing keys. The hub keeps no persistent state, so anything set there would be silently undone by a restart. It waits for a store.
 - **Engine logs.** Reading a failed engine's output from the client would be useful. It widens what the harness may read on a host, and can follow.
 - **A restart verb.** Stop and start compose it.
