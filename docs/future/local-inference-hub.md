@@ -63,18 +63,26 @@ The examples in this spec name endpoints by URL for readability. An endpoint rea
 The decision sits exactly where provider dispatch sits today: after semantic routing and capability aliases have resolved the model, and after the key's permission check. The hub then decides in a fixed order.
 
 1. If the local catalog holds the model id, the request goes to that model's pool.
-2. Otherwise, if the name matches a hosted provider's prefix and that provider is configured, it goes there, as today.
+2. Otherwise, if a configured hosted provider lists the model, it goes there.
 3. Otherwise the hub refuses it.
 
 Local-first is what fixes the naming collision. A model the lab serves is the lab's, whatever it is called.
 
-The third step is a deliberate change. Today any name that isn't a hosted prefix is forwarded to a local backend to see what happens. From here, a name no endpoint serves is answered by the hub itself.
+The second step is a deliberate change. Today a hosted provider is chosen from the name's prefix alone, so any name beginning `gpt-` goes to OpenAI whether or not OpenAI has such a model. From here a hosted provider is sent only the models it lists, and the prefix decides nothing.
 
-There are two refusals, both OpenAI-shaped and both originating at the hub. A model the catalog doesn't hold is a 404 `not_found_error`. A model the catalog holds, with no endpoint able to serve it, is a 503 `service_unavailable` naming the model and the reason. Refusals are counted for the status surface and, like every request rejected before dispatch today, write no usage record.
+That is what keeps a request meant for a local model from leaving the lab. The catalog can be missing a local name for a while: after a restart with its host down, or in the moments before a probe notices a model that was just loaded. A prefix would guess that name hosted and send the prompt out. A list cannot. `gpt-oss:20b` is not on OpenAI's list, so it is never sent there, whatever the catalog knows at that moment.
+
+One case is left to the owner. A local model that carries the exact name of a model a hosted provider lists must be declared. Discovery cannot hold a name across a restart, and when a hosted provider and an unseen local host both serve the same name, only a declaration says which was meant. The hub does not enforce this.
+
+The hub keeps each hosted provider's list the way it keeps the catalog, and does not ask on every call. Anthropic's list is compiled into the gateway by hand today, so a model newer than the binary is refused until that list is brought up to date or fetched. How it is kept current is the work order's to settle.
+
+The third step is also a change. Today any name that isn't a hosted prefix is forwarded to a local backend to see what happens. From here, a name nobody is known to serve is answered by the hub itself.
+
+There are three refusals, all OpenAI-shaped and all originating at the hub. A model that neither the catalog nor a hosted provider's list holds is a 404 `not_found_error`. A model the catalog holds, with no endpoint able to serve it, is a 503 `service_unavailable` naming the model and the reason. And while a configured hosted provider's list cannot be had, a name the hub does not recognise is a 503 saying so, because the hub cannot tell whether that provider serves it and will not guess. Refusals are counted for the status surface and, like every request rejected before dispatch today, write no usage record.
 
 When every member of a pool is marked unhealthy, the hub still makes one attempt before answering 503, as it does today for the whole pool. Health marks can lag recovery by minutes under probe backoff, and a pool of one is the common case in a lab.
 
-`/v1/models` is answered from the catalog: every local model the catalog holds, whether or not it is servable at that moment, plus the hosted providers' lists and `auto` as today. It no longer queries every endpoint on each call.
+`/v1/models` is answered from the catalog: every local model the catalog holds, whether or not it is servable at that moment, plus the hosted providers' lists and `auto` as today. It no longer queries every endpoint on each call. The hosted lists it shows are the ones routing uses, so what is listed and what can be routed agree.
 
 A model whose engine is down stays on the list, and a request for it gets the 503 above, which can say why. A list cannot. An earlier draft listed only what a request would succeed for right now. That was set aside because a model would vanish from an assistant's picker, with no explanation, whenever its engine was stopped.
 
@@ -135,7 +143,7 @@ With authentication disabled the gateway is open, as today, and every caller is 
 
 **A name nobody serves.** An assistant is configured with `qwen3.8-27`. The hub answers 404 at once and no engine is touched. The refusal shows in the window, so the owner can see that something keeps asking for a model that isn't there.
 
-**A local model with a hosted-sounding name.** `gpt-oss:20b` is brought up on the 4090. The catalog holds it, so it is served locally, whether or not OpenAI is configured.
+**A local model with a hosted-sounding name.** `gpt-oss:20b` is brought up on the 4090. The catalog holds it, so it is served locally, whether or not OpenAI is configured. Later the hub restarts while the 4090 is down, and the catalog no longer holds the name. OpenAI does not list it either, so a request for it is refused at the hub and nothing leaves the lab. Had the model been served under a name OpenAI does list, only a `models:` declaration on its endpoint would have kept that request in the lab.
 
 **A guest looks at the lab.** A guest key at read-only level, restricted to one model, runs `llm-gateway status` and sees four hosts, their health, and which models are servable. It sees no key names and no feed of other people's requests. A completion for any other model is refused with 403, as today.
 
@@ -148,6 +156,7 @@ Each line is a boundary, the call, why, and what would reopen it.
 - **The OpenAI front door.** Enforced. The gateway-native surface lives under its own prefix and no OpenAI route or response gains a field. The `openai-front-door` quality needs a boundary statement for a gateway-native surface; that edit is Michael's, in terminus-canon.
 - **The transport to an endpoint.** One rule, shared with harnesses: a zrok share, or a URL. An overlay is carried in the HTTP client's transport, as `overlay-in-the-transport` requires, and trusting a named certificate authority is a property of that same transport. Nothing above it knows which is in use.
 - **One metering point.** Enforced. Instruments, usage records, and the window are fed from the same measurement.
+- **How a provider is chosen.** By where the model is known to live: the catalog for a local model, the provider's own list for a hosted one. The name's prefix decides nothing. This is what holds "nothing crosses from local to hosted" while the catalog is incomplete. Reopen if a hosted provider cannot supply a list at all.
 - **The permission check's position.** Unchanged. Choosing an endpoint inside a pool is not model resolution; the model that runs is the model that was checked. This follows `deny-not-reroute`.
 - **Status wire types and the model behind them.** Separate. The catalog and the status content know nothing of how they are served, and the new surface's wire types are bound with `dd` from the start rather than grown on the `providers` package's `encoding/json` types.
 - **Errors by tier.** At boot, a malformed declaration, a duplicate endpoint name, or an unknown level fails startup with a directed error. On the request path, a refusal is an OpenAI-shaped 404 or 503 and never ends the process. In the probe loop, failures are logged and the loop continues. A declaration mismatch is a status-visible warning and never a boot failure, since a backend may simply be down at boot.
@@ -156,11 +165,13 @@ Each line is a boundary, the call, why, and what would reopen it.
 
 ## What Changes for Existing Deployments
 
-Three behaviors change, and each wants a changelog entry.
+Four behaviors change, and each wants a changelog entry.
 
-A model name that no local endpoint serves and no hosted prefix matches is refused, where it used to be forwarded. A backend that answers to names it doesn't list — a server that ignores the model field is the common case — needs a `models:` declaration.
+A hosted provider is sent only the models it lists. A name with a hosted prefix that the provider does not list is refused by the hub, where it used to be forwarded for the provider to refuse. For Anthropic that list is the one compiled into the gateway.
 
-A locally served model wins over a hosted prefix.
+A model name that no local endpoint serves and no hosted provider lists is refused, where it used to be forwarded. A backend that answers to names it doesn't list — a server that ignores the model field is the common case — needs a `models:` declaration.
+
+A locally served model wins, whatever it is called.
 
 `/v1/models` lists what the catalog holds, including a model whose endpoint is down, where it used to be the union of whatever the healthy endpoints listed at the moment of the call.
 

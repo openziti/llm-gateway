@@ -94,12 +94,15 @@ Joined with what the hub already knows about the endpoint, an engine is in one o
 | ready | running, and its endpoint is answering |
 | loading | running, and has not answered yet since it was started |
 | unresponsive | running, had been answering, and no longer is |
+| running | running, with no endpoint behind the gateway for the hub to ask |
 | draining | still running, and being sent no new requests |
 | stopped | not running, and nothing is wrong |
 | claimed | stopped because a GPU it occupies is claimed |
 | failed | its runner reports that it failed |
 
 This is the distinction the hub spec could not make. A stopped engine and a failed one both look merely unhealthy to a probe; the harness knows which it is.
+
+An engine with no endpoint takes its state from its runner alone. While its runner reports it running it is *running*. It is never *ready*, *loading*, *unresponsive*, or *draining*, because each of those says something about an endpoint the hub does not have.
 
 An endpoint with no engine behind it keeps the hub spec's two states.
 
@@ -143,7 +146,7 @@ sequenceDiagram
     X-->>H: released
 ```
 
-It starts *pending*, with a grace period the harness owns. As soon as the hub learns of a pending claim it stops routing to the engines on that GPU. When they go idle the hub says so, and the harness proceeds early. When the grace ends the harness stops them regardless, and any request still in flight is cut. A claim may also be made with no grace at all.
+It starts *pending*, with a grace period the harness owns. As soon as the hub learns of a pending claim it stops routing to the engines on that GPU. When they go idle the hub says so, and the harness proceeds early. The hub speaks only for engines it routes to. It cannot see who is using an engine with no endpoint, so it says nothing about one, and that engine gets the whole grace period. When the grace ends the harness stops them regardless, and any request still in flight is cut. A claim may also be made with no grace at all.
 
 A claim made at the machine follows the same path. The hub was never asked; it notices the pending claim the next time it reads the harness's state, and cooperates from there. If the hub is down, the grace simply runs out.
 
@@ -216,6 +219,7 @@ Each line is a boundary, the call, why, and what would reopen it.
 - **Starting an engine because a request arrived for its model.** It would take a GPU that a user-facing application may be using. A claim makes it safer but does not make it safe by default.
 - **Claiming automatically when an application launches.** It needs the harness to know about applications, which it does not.
 - **Refusing a start for lack of memory, and placement by fit.** The harness cannot know what an engine needs until it has run. The owner can see the memory.
+- **Claims on a host where one engine spans several GPUs.** Claim one of that engine's GPUs and then another, and the second claim stops nothing and so records nothing to restart. Releasing both can then leave the engine stopped, to be started by hand. Every host in the example has a single GPU, so this waits.
 - **Claims that expire or are scheduled.** A forgotten claim is a real hazard. For now its age is shown plainly.
 - **Other runners.** Docker containers and similar are expected if this merges; system units, launchd, and Windows services are further out. The lab is systemd user units throughout, so only that runner is built. One question waits for the container runner: access to the Docker daemon is ordinarily equivalent to root on the host, so the harness's unprivileged footing has to be reconsidered there.
 - **GPU reporting beyond NVIDIA.**

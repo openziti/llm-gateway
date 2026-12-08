@@ -138,7 +138,7 @@ The daemon relays the hub's status data to the page as it arrived and adds only 
 
 It also means the page meets hubs it was not built against. A client is installed on someone's laptop and stays there while the hub is upgraded. So the page shows a state it does not recognize as the hub named it, ignores fields it does not know, and says so when the hub is newer than it is.
 
-For root, the request feed is how the walk-through's third step is seen: each request, the host that served it, and its tokens, as the hub recorded them.
+For root, the request feed is how the walk-through's third step is seen: each request, the host that served it, and its tokens, as the hub recorded them. Where the hub reports a gap, the window shows it as a line in the feed.
 
 ## Operating
 
@@ -190,9 +190,9 @@ Where the client originates an OpenAI-shaped error, it uses the gateway's own wi
 
 Three things. Two are on the status surface, and the third is on its door.
 
-**An answer to "what am I."** Any valid key, consumer included, may ask the hub its level, its name, which of the catalog's models it may use, and the hub's version. Without it a client could only find its level by being refused. This overlaps the carded per-key filtering of `/v1/models` and may be the occasion to build it.
+**An answer to "what am I."** Any valid key, consumer included, may ask the hub its level, its name, which models it may use, local and hosted, and the hub's version. Without it a client could only find its level by being refused. This overlaps the carded per-key filtering of `/v1/models` and may be the occasion to build it.
 
-**A request feed that can be read from a position.** A poller has to be able to ask for what is new since it last asked, so that it neither misses a request nor shows one twice.
+**A request feed that can be read from a position.** A poller has to be able to ask for what is new since it last asked, so that it neither misses a request nor shows one twice. That holds for what the hub still has. When the position asked from is gone, because the bounded feed dropped it or the hub restarted, the hub answers from the oldest request it holds and says there was a gap. How a position is written is the work order's.
 
 **Closed shares of its own.** Every zrok share the gateway creates for itself is made in closed permission mode, public or private, as zrok's own commands make them. Today it asks for open, so anyone on the zrok service who learns an ephemeral share's token can reach the door, with the key as the only gate. The share's config gains a list of accounts to grant. Without one a closed share answers only its owner's account, and an ephemeral share's token does not live long enough to be granted by hand. Nothing turns a share open again. A share the gateway attaches to by token was not made by the gateway and is left as its creator made it.
 
