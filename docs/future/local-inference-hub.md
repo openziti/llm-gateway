@@ -1,6 +1,6 @@
 # Local Inference: The Hub
 
-*First spec of the [local inference](roadmap/local-inference.md) epic. Its work order will be `local-inference-hub-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
+*First spec of the [local inference](roadmap/local-inference.md) epic. Its work order is `local-inference-hub-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
 
 ## What This Is
 

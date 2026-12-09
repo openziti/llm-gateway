@@ -6,5 +6,6 @@ horizon:
 researching:
   - key-storage.md
 building:
+  - local-inference.md
 evaluating:
   - dummy-keys-reference-server.md

@@ -1,6 +1,6 @@
 ---
 title: local inference
-state: researching
+state: building
 created: 2026-11-24
 tags: [epic]
 log:
@@ -12,6 +12,8 @@ log:
     note: harness and control spec drawn — docs/future/local-inference-harness.md
   - stamp: 2026-11-25
     note: desktop client spec drawn — docs/future/local-inference-client.md
+  - stamp: 2026-12-08
+    note: hub work order drawn — docs/future/local-inference-hub-work-order.md
 ---
 
 Use the models on your own hardware from wherever you work. Make the gateway an always-on hub in front of private inference hosts: it knows which engine serves which model, reports its own state, and lets its owner operate the hardware from a laptop — reached over zrok, never as a public model API.
