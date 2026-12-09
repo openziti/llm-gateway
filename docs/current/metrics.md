@@ -20,6 +20,7 @@ All metric names are prefixed with `llm_gateway.`.
 | Attribute | Values | Description |
 |---|---|---|
 | `provider` | `openai`, `anthropic`, `local` | which provider handled the request |
+| `endpoint` | endpoint name, or empty | the local endpoint that answered; empty for a hosted provider |
 | `model` | model name | the model used |
 | `streaming` | `true`, `false` | whether the request was streaming |
 | `key` | key name or empty | the API key name (when [virtual API keys](api-keys.md) are enabled) |
@@ -29,8 +30,21 @@ All metric names are prefixed with `llm_gateway.`.
 | Attribute | Values | Description |
 |---|---|---|
 | `provider` | `openai`, `anthropic`, `local` | which provider handled the request |
+| `endpoint` | endpoint name, or empty | the local endpoint that answered; empty for a hosted provider |
 | `model` | model name | the model used |
 | `key` | key name or empty | the API key name (when [virtual API keys](api-keys.md) are enabled) |
+
+**`llm_gateway.request.ttft`** (histogram, seconds) -- time to first token of a streamed request. See [Timing](#timing) for the definition. Recorded only when measured, so a request that was not streamed adds no sample.
+
+| Attribute | Values | Description |
+|---|---|---|
+| `provider` | `openai`, `anthropic`, `local` | which provider handled the request |
+| `endpoint` | endpoint name, or empty | the local endpoint that answered; empty for a hosted provider |
+| `model` | model name | the model used |
+
+**`llm_gateway.request.tokens_per_second`** (histogram) -- the decode rate of a streamed request, in completion tokens per second. See [Timing](#timing) for the definition. Recorded only when measured. It has the same attributes as `llm_gateway.request.ttft`.
+
+The `endpoint` attribute splits local traffic into one series per endpoint. A query that sums across series, such as `sum by (model)`, is unaffected.
 
 **`llm_gateway.requests.inflight`** (up-down counter) -- number of requests currently being processed. Incremented when a request enters the handler, decremented when it completes. Useful for understanding concurrency and detecting request pileups.
 
@@ -41,6 +55,7 @@ All metric names are prefixed with `llm_gateway.`.
 | Attribute | Values | Description |
 |---|---|---|
 | `provider` | provider name | which provider reported the usage |
+| `endpoint` | endpoint name, or empty | the local endpoint that answered; empty for a hosted provider |
 | `model` | model name | the model used |
 | `streaming` | `true`, `false` | whether the request was streaming |
 | `key` | key name or empty | the API key record's attribution name |
@@ -50,6 +65,7 @@ All metric names are prefixed with `llm_gateway.`.
 | Attribute | Values | Description |
 |---|---|---|
 | `provider` | provider name | which provider reported the usage |
+| `endpoint` | endpoint name, or empty | the local endpoint that answered; empty for a hosted provider |
 | `model` | model name | the model used |
 | `streaming` | `true`, `false` | whether the request was streaming |
 | `key` | key name or empty | the API key record's attribution name |
@@ -76,7 +92,7 @@ A high proportion of `default` decisions may indicate that thresholds are too st
 
 ### Health Metrics
 
-**`llm_gateway.endpoint.healthy`** (up-down counter) -- per-endpoint health status for multi-endpoint mode. Value is 1 for healthy endpoints and 0 for unhealthy endpoints. The `endpoint` attribute identifies the endpoint by name.
+**`llm_gateway.endpoint.healthy`** (observable gauge) -- the health of every local endpoint, read from the catalog at each scrape. Value is 1 for a healthy endpoint and 0 for an unhealthy one. The `endpoint` attribute identifies the endpoint by name; the single-`base_url` form reports one endpoint named `local`. See [Multi-Endpoint](multi-endpoint.md) for how health is decided.
 
 ### Key Source Metrics
 
@@ -92,13 +108,14 @@ See [Key Sources](key-sources.md) for the reload and exclusion semantics behind 
 
 ## Usage Records
 
-Every dispatched chat completion writes one structured `usage` log record, whether or not metrics are enabled. Requests rejected before provider dispatch -- malformed bodies, denied models or routes, and unroutable models -- produce no usage record. The record carries `channel=usage` for filtering alongside the gateway's ordinary logs. Keep this channel unconfigured: a separately configured channel's JSON logger would omit that attribute. Output is JSON when the gateway's output is not a terminal; `DL_USE_JSON=true` forces JSON locally.
+Every dispatched chat completion writes one structured `usage` log record, whether or not metrics are enabled. Requests rejected before provider dispatch -- malformed bodies, denied models or routes, and models the gateway refuses -- produce no usage record. A pool whose every endpoint failed with a network error is a refusal too, and writes none. The record carries `channel=usage` for filtering alongside the gateway's ordinary logs. Keep this channel unconfigured: a separately configured channel's JSON logger would omit that attribute. Output is JSON when the gateway's output is not a terminal; `DL_USE_JSON=true` forces JSON locally.
 
 | Field | Value |
 |---|---|
 | `key` | API key record name; empty when authentication is off |
 | `run` | caller-supplied run id; empty when absent or invalid |
 | `provider` | `openai`, `anthropic`, `local` |
+| `endpoint` | the local endpoint that answered, after any failover; empty for a hosted provider |
 | `model` | the gateway's concrete model binding |
 | `streaming` | `true` or `false` |
 | `usage_reported` | `true` or `false` |
@@ -106,12 +123,24 @@ Every dispatched chat completion writes one structured `usage` log record, wheth
 | `completion_tokens` | integer; omitted when usage was not reported |
 | `total_tokens` | integer; omitted when usage was not reported |
 | `duration_s` | request duration in seconds |
+| `ttft_s` | time to first token in seconds; omitted when not measured |
+| `tokens_per_s` | decode rate in completion tokens per second; omitted when not measured |
 | `completion_id` | first completion id written toward the client; empty when none was produced |
 | `error_type` | error type written toward the client; empty on success |
 
 For per-run attribution, send `X-LLM-Gateway-Run: ci/build-4411:attempt-2` on each request in the run. A valid value is 1–128 ASCII characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:`, `/`, and `-`, matching `^[A-Za-z0-9._:/-]{1,128}$`. Missing, empty, repeated, comma-folded, or invalid headers are treated as absent; the completion proceeds normally. The run id appears only in the usage record, never in metric labels or upstream requests. The gateway keeps no run state and does not enforce uniqueness. Group records by **`key` and `run` together**: different keys may use the same run id. An empty run id carries no attribution to a particular run.
 
 Metering is best effort. A backend that reports no usage yields `usage_reported=false` with token fields omitted, while reported zero counts remain measured zeros. Interrupted streams retain whatever complete usage total had arrived; a stream interrupted before that total is unmeasured, including Anthropic streams that reported only an opening input count. Client disconnects still produce a record describing what the gateway wrote toward the client, without claiming receipt. Pre-stream API errors keep their own type, an upstream envelope with an empty type is normalized to `server_error`, and mid-stream errors or truncation record `server_error`. Logging failures do not affect the response; token counts are not estimated and cache creation/read counts are not included separately.
+
+### Timing
+
+Both timings are measured on streamed requests only, and each reaches the usage record and its histogram from the same single measurement.
+
+**Time to first token** runs from the moment the gateway dispatches the request to the moment it writes the first chunk carrying output: a delta with non-empty `content` or any `tool_calls`. A role-only opening chunk is not output. Failover attempts fall inside it, because the caller waited through them. A request that was not streamed has none.
+
+**Tokens per second** is the completion token count divided by the seconds from that first output chunk to the stream's `[DONE]`. It is the decode rate, the number that tells one host's engine from another's; prefill and queueing show up in time to first token instead. It exists only for a stream that finished cleanly, reported usage, produced output, and spent a non-zero interval doing it.
+
+A timing that was not measured is absent, never zero: the record omits its field and the histogram gets no sample. A measured zero stays a zero.
 
 ## Prometheus Scraping
 
@@ -162,6 +191,18 @@ Routing method distribution:
 
 ```promql
 rate(llm_gateway_routing_decisions_total[5m])
+```
+
+Mean time to first token by endpoint:
+
+```promql
+sum by (endpoint) (rate(llm_gateway_request_ttft_seconds_sum[5m])) / sum by (endpoint) (rate(llm_gateway_request_ttft_seconds_count[5m]))
+```
+
+Mean decode rate by endpoint:
+
+```promql
+sum by (endpoint) (rate(llm_gateway_request_tokens_per_second_sum[5m])) / sum by (endpoint) (rate(llm_gateway_request_tokens_per_second_count[5m]))
 ```
 
 Current in-flight requests:

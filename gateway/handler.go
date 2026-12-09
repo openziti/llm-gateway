@@ -67,9 +67,11 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (g *Gateway) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	start := time.Now()
+	start := g.clock()
 	run := runID(r)
 
+	g.inFlight.Add(1)
+	defer g.inFlight.Add(-1)
 	if g.meters != nil {
 		g.meters.inflight.Add(ctx, 1)
 		defer g.meters.inflight.Add(ctx, -1)
@@ -151,11 +153,13 @@ func (g *Gateway) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// a refusal is the hub's own answer, written before dispatch; like every
-	// other pre-dispatch rejection it writes no usage record.
+	// other pre-dispatch rejection it writes no usage record. it is counted in
+	// the window by reason.
 	route, refusal := g.router.Route(req.Model)
 	if refusal != nil {
 		dl.Infof("refused model '%s': %s", req.Model, refusal.Err.Message)
 		providers.WriteError(w, refusal.Err, providers.StatusCodeForError(refusal.Err.Type))
+		g.window.recordRefusal(g.clock(), refusal.Reason, req.Model)
 		return
 	}
 
@@ -168,11 +172,15 @@ func (g *Gateway) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		result = g.handleNonStreamingCompletion(ctx, w, route, &req)
 	}
 	if result.unavailable {
+		// the exhausted pool is the third refusal: an attempt was made, but no
+		// member answered, so there is nothing to meter.
+		g.window.recordRefusal(g.clock(), "unavailable", req.Model)
 		return
 	}
-	g.meterCompletion(ctx, usageRecord{
-		key: keyName, run: run, provider: string(route.Type), model: req.Model,
-		streaming: req.Stream, duration: time.Since(start),
+	end := g.clock()
+	g.meterCompletion(ctx, end, usageRecord{
+		key: keyName, run: run, provider: string(route.Type), endpoint: route.Endpoint(), model: req.Model,
+		streaming: req.Stream, duration: end.Sub(start),
 	}, result)
 }
 
@@ -256,6 +264,8 @@ func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.Response
 		return completionResult{errorType: providers.ErrorTypeServer}
 	}
 
+	// time to first token runs from here, so failover attempts fall inside it.
+	dispatched := g.clock()
 	events, err := provider.ChatCompletionStream(ctx, req)
 	if err != nil {
 		if writeUnavailable(w, err) {
@@ -268,6 +278,7 @@ func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.Response
 
 	loggedUpstreamModel := false
 	var result completionResult
+	var firstOutput time.Time
 	for event := range events {
 		if event.Err != nil {
 			dl.Errorf("stream error: %v", event.Err)
@@ -282,6 +293,7 @@ func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.Response
 		}
 
 		if event.Done {
+			result.tps = decodeRate(result.usage, firstOutput, g.clock())
 			sse.WriteDone()
 			return result
 		}
@@ -297,6 +309,11 @@ func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.Response
 				loggedUpstreamModel = true
 			}
 			event.Chunk.Model = req.Model
+			if firstOutput.IsZero() && carriesOutput(event.Chunk) {
+				firstOutput = g.clock()
+				ttft := firstOutput.Sub(dispatched)
+				result.ttft = &ttft
+			}
 			if err := sse.WriteChunk(event.Chunk); err != nil {
 				dl.Errorf("error writing chunk: %v", err)
 				return result
@@ -310,6 +327,32 @@ func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.Response
 	sse.WriteError(providers.ErrProviderError("upstream stream ended unexpectedly"))
 	result.errorType = providers.ErrorTypeServer
 	return result
+}
+
+// carriesOutput reports whether a chunk carries output: a delta with content
+// or any tool calls. a role-only opening chunk does not.
+func carriesOutput(chunk *providers.StreamChunk) bool {
+	for _, c := range chunk.Choices {
+		if c.Delta != nil && (c.Delta.Content != "" || len(c.Delta.ToolCalls) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// decodeRate is completion tokens over the seconds from the first output chunk
+// to [DONE]. it exists only for a stream that reported usage, produced output,
+// and spent a non-zero interval doing it; otherwise it is absent, not zero.
+func decodeRate(usage *providers.Usage, firstOutput, done time.Time) *float64 {
+	if usage == nil || firstOutput.IsZero() {
+		return nil
+	}
+	interval := done.Sub(firstOutput).Seconds()
+	if interval <= 0 {
+		return nil
+	}
+	rate := float64(usage.CompletionTokens) / interval
+	return &rate
 }
 
 func buildRequestInfo(req *providers.ChatCompletionRequest) *routing.RequestInfo {

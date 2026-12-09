@@ -30,17 +30,21 @@ func NewRouter(catalog *Catalog, hosted []*ModelList) *Router {
 }
 
 // Route is one request's destination: a local model's pool, or a hosted
-// provider.
+// provider. a route is made per request, so the endpoint that served is held
+// on it.
 type Route struct {
 	Type     ProviderType
 	provider Provider // hosted
 	pool     *pool    // local
+	endpoint string   // set by a local dispatch: the member that answered
 }
 
 // ChatCompletion dispatches a completion along the route.
 func (r *Route) ChatCompletion(ctx context.Context, req *ChatCompletionRequest) (*ChatCompletionResponse, error) {
 	if r.pool != nil {
-		return r.pool.chatCompletion(ctx, req)
+		resp, endpoint, err := r.pool.chatCompletion(ctx, req)
+		r.endpoint = endpoint
+		return resp, err
 	}
 	return r.provider.ChatCompletion(ctx, req)
 }
@@ -48,12 +52,22 @@ func (r *Route) ChatCompletion(ctx context.Context, req *ChatCompletionRequest) 
 // ChatCompletionStream dispatches a streamed completion along the route.
 func (r *Route) ChatCompletionStream(ctx context.Context, req *ChatCompletionRequest) (<-chan StreamEvent, error) {
 	if r.pool != nil {
-		return r.pool.chatCompletionStream(ctx, req)
+		events, endpoint, err := r.pool.chatCompletionStream(ctx, req)
+		r.endpoint = endpoint
+		return events, err
 	}
 	return r.provider.ChatCompletionStream(ctx, req)
 }
 
-// Refusal is the hub's own answer for a model it will not dispatch.
+// Endpoint names the local endpoint that produced the final answer, success
+// or application error. it is empty for a hosted route, before a local
+// dispatch has answered, and for a pool that was exhausted.
+func (r *Route) Endpoint() string {
+	return r.endpoint
+}
+
+// Refusal is the hub's own answer for a model it will not dispatch. the
+// handler adds a third reason, "unavailable", for an exhausted pool.
 type Refusal struct {
 	Reason string // "not_found" or "list_unavailable"
 	Err    *APIError

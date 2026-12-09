@@ -41,8 +41,8 @@ func (e *endpoint) isHealthy() bool {
 	return e.healthy
 }
 
-// setHealthy records health and reports whether it flipped. every health
-// change goes through here, from the probe loop and the request path alike.
+// setHealthy records health and reports whether it flipped. callers go through
+// Catalog.setHealthy, which logs a flip and reports it.
 func (e *endpoint) setHealthy(healthy bool) (flipped bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

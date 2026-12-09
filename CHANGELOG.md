@@ -10,6 +10,8 @@ FIX: A request for a local model reaches only the endpoints that serve it, for c
 
 FEATURE: A local endpoint can declare the models it serves with `models`, replacing discovery from its own listing. A declared model stays routable while its endpoint is down, and a listing that disagrees with the declaration is logged and ignored. See [docs/current/multi-endpoint.md](docs/current/multi-endpoint.md#which-models-an-endpoint-serves).
 
+FEATURE: Usage records and metrics now say which local endpoint served a request, after any failover, and a streamed request's time to first token and decode rate in tokens per second. Each is left out, never written as zero, when it wasn't measured. Two histograms carry the timings, `llm_gateway.request.ttft` and `llm_gateway.request.tokens_per_second`. See [docs/current/metrics.md](docs/current/metrics.md#timing).
+
 FIX: A local model is no longer sent to a hosted provider because of its name's prefix, even while the gateway doesn't know it is local -- after a restart with its host down, say. `gpt-oss:20b` is not on OpenAI's list, so it is refused at the gateway rather than sent out of the lab. A local model served under the exact name of a model a hosted provider lists must be declared with `models` to stay local in that case.
 
 CHANGE: A locally served model wins whatever it is called: a local `gpt-oss:20b` is served locally, not sent to OpenAI because of its prefix.
@@ -19,6 +21,10 @@ CHANGE: `/v1/models` lists every model the local catalog holds, including one wh
 CHANGE: When every endpoint serving a model fails with a network error, the gateway answers `503 service_unavailable` naming the model, where it answered `500` with the last endpoint's error. It is a refusal and writes no usage record.
 
 CHANGE: The single-`base_url` local provider is now health-checked like an endpoint, and `health_check` applies to it. Its models are probed at startup, before the gateway starts listening.
+
+CHANGE: `llm_gateway.requests`, `llm_gateway.request.duration`, and both token counters carry an `endpoint` attribute, so local traffic is split into one series per endpoint. It is empty for hosted providers, and a query that sums across series is unaffected.
+
+FIX: `llm_gateway.endpoint.healthy` is now recorded. It was declared and documented but never written; it now reports every local endpoint's health, 1 or 0, at each scrape.
 
 ## v0.1.8
 

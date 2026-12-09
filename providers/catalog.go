@@ -28,10 +28,11 @@ type EndpointOption struct {
 // and the only way a request reaches a local endpoint. the endpoints serving a
 // model form that model's pool.
 type Catalog struct {
-	endpoints []*endpoint // config order
-	index     atomic.Pointer[catalogIndex]
-	interval  time.Duration
-	timeout   time.Duration
+	endpoints    []*endpoint // config order
+	index        atomic.Pointer[catalogIndex]
+	interval     time.Duration
+	timeout      time.Duration
+	onTransition func(endpoint string, healthy bool, at time.Time) // nil for none
 
 	lastCheckAt time.Time // when the last probe pass ran (detects VM sleep)
 	cancel      context.CancelFunc
@@ -47,9 +48,12 @@ type catalogIndex struct {
 // NewCatalog builds the catalog, runs the first probe of every endpoint
 // concurrently, and returns once all have answered or timed out, so the
 // catalog is filled before any listener opens. later probe passes run in the
-// background every interval.
-func NewCatalog(opts []EndpointOption, interval, timeout time.Duration) *Catalog {
+// background every interval. onTransition, when not nil, is called whenever an
+// endpoint's health flips, from the probe loop and the request path alike; it
+// is set before the first probe, so an endpoint found down at boot is reported.
+func NewCatalog(opts []EndpointOption, interval, timeout time.Duration, onTransition func(endpoint string, healthy bool, at time.Time)) *Catalog {
 	c := newCatalog(opts, interval, timeout)
+	c.onTransition = onTransition
 	c.bootPass()
 	c.start()
 	return c
@@ -100,7 +104,7 @@ func (c *Catalog) rebuildIndex() {
 		}
 	}
 	for _, id := range order {
-		idx.pools[id] = newPool(id, members[id])
+		idx.pools[id] = newPool(c, id, members[id])
 	}
 	c.index.Store(idx)
 }
@@ -122,6 +126,37 @@ func (c *Catalog) Models() []Model {
 	out := make([]Model, len(models))
 	copy(out, models)
 	return out
+}
+
+// EndpointHealth is one endpoint's name and current health.
+type EndpointHealth struct {
+	Name    string
+	Healthy bool
+}
+
+// Health returns every endpoint's current health, in config order.
+func (c *Catalog) Health() []EndpointHealth {
+	health := make([]EndpointHealth, 0, len(c.endpoints))
+	for _, ep := range c.endpoints {
+		health = append(health, EndpointHealth{Name: ep.name, Healthy: ep.isHealthy()})
+	}
+	return health
+}
+
+// setHealthy records an endpoint's health. when it flips, the change is logged
+// and reported to onTransition. every health change goes through here.
+func (c *Catalog) setHealthy(ep *endpoint, healthy bool) {
+	if !ep.setHealthy(healthy) {
+		return
+	}
+	if healthy {
+		dl.Infof("endpoint '%s' is now healthy", ep.name)
+	} else {
+		dl.Infof("endpoint '%s' is now unhealthy", ep.name)
+	}
+	if c.onTransition != nil {
+		c.onTransition(ep.name, healthy, time.Now())
+	}
 }
 
 // PrimaryBaseURL returns the first endpoint's base URL, for the routing
@@ -241,13 +276,7 @@ func (c *Catalog) probe(ep *endpoint, now time.Time) (modelsChanged bool) {
 		dl.Errorf("health check '%s' failed: %v", ep.name, err)
 	}
 
-	if ep.setHealthy(healthy) {
-		if healthy {
-			dl.Infof("endpoint '%s' is now healthy", ep.name)
-		} else {
-			dl.Infof("endpoint '%s' is now unhealthy", ep.name)
-		}
-	}
+	c.setHealthy(ep, healthy)
 	return modelsChanged
 }
 
@@ -282,7 +311,7 @@ func (t *catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	var resp *http.Response
 	attempts := 0
-	err := p.dispatch(func(ep *endpoint) error {
+	_, err := p.dispatch(func(ep *endpoint) error {
 		// a consumed body without GetBody cannot be replayed safely; fail
 		// rather than send a drained reader to the next endpoint.
 		if attempts > 0 && req.Body != nil && req.GetBody == nil {

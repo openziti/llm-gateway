@@ -373,7 +373,7 @@ func TestCatalogDeclaredAndDiscovered(t *testing.T) {
 func TestCatalogBoot(t *testing.T) {
 	t.Run("discovered model routable at return", func(t *testing.T) {
 		b := newFakeBackend(t, "m")
-		c := NewCatalog([]EndpointOption{{Name: "ep", BaseURL: b.URL}}, time.Hour, 2*time.Second)
+		c := NewCatalog([]EndpointOption{{Name: "ep", BaseURL: b.URL}}, time.Hour, 2*time.Second, nil)
 		defer c.Close()
 		if !c.Holds("m") {
 			t.Fatal("NewCatalog returned before the discovered model was held")
@@ -396,7 +396,7 @@ func TestCatalogBoot(t *testing.T) {
 		c := NewCatalog([]EndpointOption{
 			{Name: "slow", BaseURL: slow.URL},
 			{Name: "fast", BaseURL: fast.URL},
-		}, time.Hour, 300*time.Millisecond)
+		}, time.Hour, 300*time.Millisecond, nil)
 		defer c.Close()
 		if took := time.Since(began); took > 2*time.Second {
 			t.Errorf("boot took %s, want about one 300ms timeout", took)
@@ -521,5 +521,47 @@ func TestCatalogTransportRefusesUnheldModel(t *testing.T) {
 	}
 	if b.other.Load() != 0 {
 		t.Error("a request for an unheld model reached an endpoint")
+	}
+}
+
+// every health flip reaches the transition hook from the probe loop: an
+// endpoint found down at boot, one that goes down, and one that comes back.
+// the request path's report is covered through the gateway.
+func TestCatalogTransitionHookFromProbe(t *testing.T) {
+	type flip struct {
+		endpoint string
+		healthy  bool
+	}
+	var mu sync.Mutex
+	var flips []flip
+	up := newFakeBackend(t, "m")
+	c := newCatalog([]EndpointOption{
+		{Name: "up", BaseURL: up.URL},
+		{Name: "dead", BaseURL: deadURL(t)},
+	}, time.Hour, 2*time.Second)
+	c.onTransition = func(endpoint string, healthy bool, _ time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		flips = append(flips, flip{endpoint, healthy})
+	}
+	got := func() []flip {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(flips)
+	}
+
+	c.bootPass()
+	if f := got(); !slices.Equal(f, []flip{{"dead", false}}) {
+		t.Fatalf("after boot: %v, want only 'dead' going unhealthy", f)
+	}
+	up.down.Store(true)
+	c.checkAll()
+	up.down.Store(false)
+	c.endpoints[0].mu.Lock()
+	c.endpoints[0].nextCheck = time.Time{} // skip the backoff
+	c.endpoints[0].mu.Unlock()
+	c.checkAll()
+	if f := got(); !slices.Equal(f, []flip{{"dead", false}, {"up", false}, {"up", true}}) {
+		t.Errorf("flips = %v, want 'up' down and back after boot's 'dead'", f)
 	}
 }

@@ -220,7 +220,8 @@ func (p *failingProvider) ListModels(context.Context) ([]providers.Model, error)
 
 func catalogGateway(t *testing.T, hosted map[providers.ProviderType]providers.Provider, opts ...providers.EndpointOption) *Gateway {
 	t.Helper()
-	catalog := providers.NewCatalog(opts, time.Hour, 2*time.Second)
+	history := newWindow(time.Now)
+	catalog := providers.NewCatalog(opts, time.Hour, 2*time.Second, history.recordTransition)
 	t.Cleanup(func() { catalog.Close() })
 	if hosted == nil {
 		hosted = map[providers.ProviderType]providers.Provider{}
@@ -231,7 +232,7 @@ func catalogGateway(t *testing.T, hosted map[providers.ProviderType]providers.Pr
 			l.Close()
 		}
 	})
-	return &Gateway{cfg: &Config{}, providers: hosted, hostedLists: lists, catalog: catalog, router: providers.NewRouter(catalog, lists)}
+	return &Gateway{cfg: &Config{}, providers: hosted, hostedLists: lists, catalog: catalog, router: providers.NewRouter(catalog, lists), window: history, feed: newRequestFeed()}
 }
 
 func postCompletion(t *testing.T, g *Gateway, model string, stream bool) *httptest.ResponseRecorder {

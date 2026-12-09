@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -36,6 +37,26 @@ type Gateway struct {
 	createAccess     func(string, string) (*Access, error)
 	meters           *meters
 	metricsHandler   http.Handler
+	now              func() time.Time // the handler's clock; nil is time.Now
+	inFlight         atomic.Int64     // completions in the handler, for the snapshot
+	window           *window
+	feed             *requestFeed
+}
+
+// clock returns the handler's clock.
+func (g *Gateway) clock() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
+}
+
+// endpointHealth reads every local endpoint's health for the health gauge.
+func (g *Gateway) endpointHealth() []providers.EndpointHealth {
+	if g.catalog == nil {
+		return nil
+	}
+	return g.catalog.Health()
 }
 
 func New(cfg *Config) (_ *Gateway, err error) {
@@ -43,7 +64,10 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		cfg:          cfg,
 		providers:    make(map[providers.ProviderType]providers.Provider),
 		createAccess: NewAccess,
+		now:          time.Now,
+		feed:         newRequestFeed(),
 	}
+	g.window = newWindow(g.clock)
 	defer func() {
 		if err != nil {
 			g.cleanup()
@@ -91,7 +115,7 @@ func New(cfg *Config) (_ *Gateway, err error) {
 	g.router = providers.NewRouter(g.catalog, g.hostedLists)
 
 	if cfg.Metrics != nil && cfg.Metrics.Enabled {
-		m, handler, err := initMetrics()
+		m, handler, err := initMetrics(g.endpointHealth)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize metrics: %w", err)
 		}
@@ -306,8 +330,13 @@ func (g *Gateway) initLocal() error {
 
 	// the first probe pass runs here, before any listener opens, so discovered
 	// models route on the first request and semantic routing can embed its
-	// exemplars through the catalog.
-	g.catalog = providers.NewCatalog(opts, interval, timeout)
+	// exemplars through the catalog. health flips feed the window, an endpoint
+	// found down at boot among them.
+	var onTransition func(string, bool, time.Time)
+	if g.window != nil {
+		onTransition = g.window.recordTransition
+	}
+	g.catalog = providers.NewCatalog(opts, interval, timeout, onTransition)
 	dl.Infof("initialized local catalog with %d endpoints and %d models", len(endpoints), len(g.catalog.Models()))
 
 	return nil

@@ -356,12 +356,13 @@ func providerBackend(t *testing.T, provider providers.Provider) *httptest.Server
 // endpoint at upstreamURL.
 func gatewayForUpstream(t *testing.T, upstreamURL string, authenticated bool) *Gateway {
 	t.Helper()
+	history := newWindow(time.Now)
 	catalog := providers.NewCatalog([]providers.EndpointOption{
 		{Name: "local", BaseURL: upstreamURL, Models: []string{"llama3"}},
-	}, time.Hour, 5*time.Second)
+	}, time.Hour, 5*time.Second, history.recordTransition)
 	t.Cleanup(func() { catalog.Close() })
 	pmap := map[providers.ProviderType]providers.Provider{}
-	g := &Gateway{cfg: &Config{}, providers: pmap, catalog: catalog, router: providers.NewRouter(catalog, nil)}
+	g := &Gateway{cfg: &Config{}, providers: pmap, catalog: catalog, router: providers.NewRouter(catalog, nil), window: history, feed: newRequestFeed()}
 	if authenticated {
 		g.keyStore = mustKeyStore(t, []keys.EntryConfig{{Name: "agent", Key: "sk-gw-test"}})
 		t.Cleanup(func() { g.keyStore.Close() })
@@ -386,7 +387,7 @@ func gatewayMetricReader(t *testing.T, g *Gateway) *sdkmetric.ManualReader {
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	var err error
-	g.meters, err = newMeters(provider.Meter(meterName))
+	g.meters, err = newMeters(provider.Meter(meterName), g.endpointHealth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -485,14 +486,14 @@ func TestCompletionMetering(t *testing.T) {
 			if tt.authenticated {
 				keyName = "agent"
 			}
-			attrs := attribute.NewSet(attribute.String("provider", "local"), attribute.String("model", "llama3"),
+			attrs := attribute.NewSet(attribute.String("provider", "local"), attribute.String("endpoint", "local"), attribute.String("model", "llama3"),
 				attribute.String("streaming", strconv.FormatBool(tt.streaming)), attribute.String("key", keyName))
 			metrics := collectGatewayMetrics(t, reader)
 			requests, ok := metrics["llm_gateway.requests"].(metricdata.Sum[int64])
 			if !ok || len(requests.DataPoints) != 1 || requests.DataPoints[0].Value != 1 || !requests.DataPoints[0].Attributes.Equals(&attrs) {
 				t.Errorf("request counter = %#v, want one request with %v", requests, attrs)
 			}
-			durationAttrs := attribute.NewSet(attribute.String("provider", "local"), attribute.String("model", "llama3"), attribute.String("key", keyName))
+			durationAttrs := attribute.NewSet(attribute.String("provider", "local"), attribute.String("endpoint", "local"), attribute.String("model", "llama3"), attribute.String("key", keyName))
 			duration, ok := metrics["llm_gateway.request.duration"].(metricdata.Histogram[float64])
 			if !ok || len(duration.DataPoints) != 1 || duration.DataPoints[0].Count != 1 || !duration.DataPoints[0].Attributes.Equals(&durationAttrs) {
 				t.Errorf("duration histogram = %#v, want one sample with %v", duration, durationAttrs)
@@ -521,7 +522,7 @@ func TestCompletionMetering(t *testing.T) {
 				t.Fatalf("usage record count = %d, want 1", len(records))
 			}
 			record := records[0]
-			for name, value := range map[string]any{"key": keyName, "run": tt.wantRun, "provider": "local", "model": "llama3",
+			for name, value := range map[string]any{"key": keyName, "run": tt.wantRun, "provider": "local", "endpoint": "local", "model": "llama3",
 				"streaming": tt.streaming, "usage_reported": tt.usage != nil, "completion_id": "chatcmpl-first", "error_type": ""} {
 				if record[name] != value {
 					t.Errorf("record[%s] = %v, want %v", name, record[name], value)
@@ -580,14 +581,20 @@ func TestRunID(t *testing.T) {
 func TestUsageRecordFields(t *testing.T) {
 	for _, measured := range []bool{false, true} {
 		t.Run(strconv.FormatBool(measured), func(t *testing.T) {
-			r := usageRecord{key: "agent", run: "run-1", provider: "local", model: "llama3", streaming: true, duration: 1500 * time.Millisecond,
+			r := usageRecord{key: "agent", run: "run-1", provider: "local", endpoint: "box-3090", model: "llama3", streaming: true, duration: 1500 * time.Millisecond,
 				result: completionResult{id: "chatcmpl-1", errorType: providers.ErrorTypeServer}}
-			want := []usageField{{"key", "agent"}, {"run", "run-1"}, {"provider", "local"}, {"model", "llama3"}, {"streaming", true}, {"usage_reported", measured}}
+			want := []usageField{{"key", "agent"}, {"run", "run-1"}, {"provider", "local"}, {"endpoint", "box-3090"}, {"model", "llama3"}, {"streaming", true}, {"usage_reported", measured}}
 			if measured {
 				r.result.usage = &providers.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
 				want = append(want, usageField{"prompt_tokens", 10}, usageField{"completion_tokens", 5}, usageField{"total_tokens", 15})
 			}
-			want = append(want, usageField{"duration_s", 1.5}, usageField{"completion_id", "chatcmpl-1"}, usageField{"error_type", providers.ErrorTypeServer})
+			want = append(want, usageField{"duration_s", 1.5})
+			if measured {
+				ttft, tps := 250*time.Millisecond, 40.0
+				r.result.ttft, r.result.tps = &ttft, &tps
+				want = append(want, usageField{"ttft_s", 0.25}, usageField{"tokens_per_s", 40.0})
+			}
+			want = append(want, usageField{"completion_id", "chatcmpl-1"}, usageField{"error_type", providers.ErrorTypeServer})
 			if got := r.fields(); !reflect.DeepEqual(got, want) {
 				t.Errorf("fields = %#v, want %#v", got, want)
 			}
