@@ -335,7 +335,7 @@ func TestResolveEmbedProviderOpenAIInheritsOverlayClient(t *testing.T) {
 		openaiHTTPClient: overlay,
 	}
 
-	baseURL, apiKey, httpClient, err := g.resolveRoutingProvider("openai")
+	baseURL, apiKey, httpClient, err := g.resolveRoutingProvider("openai", "text-embedding-3-small")
 	if err != nil {
 		t.Fatalf("resolveRoutingProvider() = %v, want nil", err)
 	}
@@ -354,14 +354,14 @@ func TestResolveEmbedProviderRefusesUnusable(t *testing.T) {
 	// a keyless openai block selected as a routing provider is a directed
 	// error, not a runtime 401.
 	g := &Gateway{cfg: &Config{Providers: &ProvidersConfig{OpenAI: &OpenAIConfig{}}}}
-	if _, _, _, err := g.resolveRoutingProvider("openai"); err == nil ||
+	if _, _, _, err := g.resolveRoutingProvider("openai", "text-embedding-3-small"); err == nil ||
 		!strings.Contains(err.Error(), "requires providers.open_ai.api_key") {
 		t.Fatalf("resolveRoutingProvider() = %v, want keyless-openai error", err)
 	}
 
 	// an unknown provider name is refused, not reported as unconfigured.
 	g = &Gateway{cfg: &Config{Providers: &ProvidersConfig{}}}
-	if _, _, _, err := g.resolveRoutingProvider("ollama"); err == nil ||
+	if _, _, _, err := g.resolveRoutingProvider("ollama", "nomic-embed-text"); err == nil ||
 		!strings.Contains(err.Error(), "unknown routing provider 'ollama'") {
 		t.Fatalf("resolveRoutingProvider() = %v, want unknown-provider error", err)
 	}

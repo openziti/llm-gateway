@@ -28,7 +28,7 @@ type Gateway struct {
 	keyStore         *keys.Store
 	share            *Share
 	accesses         []*Access
-	localHTTPClient  *http.Client
+	catalog          *providers.Catalog
 	openaiHTTPClient *http.Client
 	agora            *agora.Subsystem
 	agoraDial        func(string) (*http.Client, error)
@@ -83,7 +83,7 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		return nil, err
 	}
 
-	g.router = providers.NewRouter(g.providers)
+	g.router = providers.NewRouter(g.catalog, g.providers)
 
 	if cfg.Metrics != nil && cfg.Metrics.Enabled {
 		m, handler, err := initMetrics()
@@ -226,13 +226,8 @@ func (g *Gateway) initProviders() error {
 		}
 	}
 
-	// initialize local provider
 	if g.cfg.Providers.Local != nil {
-		if len(g.cfg.Providers.Local.Endpoints) > 0 {
-			if err := g.initLocalMulti(); err != nil {
-				return err
-			}
-		} else if err := g.initLocalSingle(); err != nil {
+		if err := g.initLocal(); err != nil {
 			return err
 		}
 	}
@@ -240,48 +235,33 @@ func (g *Gateway) initProviders() error {
 	return nil
 }
 
-func (g *Gateway) initLocalSingle() error {
+// initLocal builds the catalog. the single base_url form is a pool of one
+// named 'local', built and health-checked exactly as an endpoint is.
+func (g *Gateway) initLocal() error {
 	cfg := g.cfg.Providers.Local
-	if cfg.AgoraTunnel != "" {
-		// agora wins over zrok. semantic routing inherits g.localHTTPClient, so
-		// local embeddings/classifier ride the tunnel for free.
-		client, err := g.agoraDial(cfg.AgoraTunnel)
-		if err != nil {
-			return fmt.Errorf("resolve agora tunnel '%s' for local provider: %w", cfg.AgoraTunnel, err)
-		}
-		g.localHTTPClient = client
-		g.providers[providers.ProviderLocal] = providers.NewLocalWithClient(cfg.BaseURL, g.localHTTPClient)
-		dl.Infof("initialized local provider via agora tunnel '%s'", cfg.AgoraTunnel)
-	} else if cfg.ZrokShareToken != "" {
-		access, err := g.newAccess("local", cfg.ZrokShareToken)
-		if err != nil {
-			return fmt.Errorf("create zrok access for local provider: %w", err)
-		}
-		g.accesses = append(g.accesses, access)
-		g.localHTTPClient = access.HTTPClient()
-		g.providers[providers.ProviderLocal] = providers.NewLocalWithClient(cfg.BaseURL, g.localHTTPClient)
-		dl.Info("initialized local provider via zrok")
-	} else {
-		g.providers[providers.ProviderLocal] = providers.NewLocal(cfg.BaseURL)
-		dl.Infof("initialized local provider at '%s'", cfg.BaseURL)
+	endpoints := cfg.Endpoints
+	if len(endpoints) == 0 {
+		endpoints = []LocalEndpointConfig{{
+			Name:           "local",
+			BaseURL:        cfg.BaseURL,
+			ZrokShareToken: cfg.ZrokShareToken,
+			AgoraTunnel:    cfg.AgoraTunnel,
+			Models:         cfg.Models,
+		}}
 	}
-	return nil
-}
 
-func (g *Gateway) initLocalMulti() error {
-	cfg := g.cfg.Providers.Local
-	opts := make([]providers.EndpointOption, 0, len(cfg.Endpoints))
-
-	for _, ep := range cfg.Endpoints {
+	opts := make([]providers.EndpointOption, 0, len(endpoints))
+	for _, ep := range endpoints {
 		opt := providers.EndpointOption{
 			Name:    ep.Name,
 			BaseURL: ep.BaseURL,
 			Weight:  ep.Weight,
+			Models:  ep.Models,
 		}
 		if ep.AgoraTunnel != "" {
-			// agora wins over zrok. drop-in: roundRobinTransport selects each
-			// endpoint's own client.Transport per request, so the agora client
-			// (and its health checks) route over the tunnel with no extra wiring.
+			// agora wins over zrok. the catalog selects each endpoint's own
+			// client.Transport per request, so the agora client (and its health
+			// checks) route over the tunnel with no extra wiring.
 			client, err := g.agoraDial(ep.AgoraTunnel)
 			if err != nil {
 				return fmt.Errorf("agora dial for endpoint '%s': %w", ep.Name, err)
@@ -298,9 +278,6 @@ func (g *Gateway) initLocalMulti() error {
 		opts = append(opts, opt)
 	}
 
-	multi := providers.NewMultiLocal(opts)
-
-	// start health checks
 	interval := 60 * time.Second
 	timeout := 30 * time.Second
 	if cfg.HealthCheck != nil {
@@ -311,11 +288,8 @@ func (g *Gateway) initLocalMulti() error {
 			timeout = time.Duration(cfg.HealthCheck.TimeoutSeconds) * time.Second
 		}
 	}
-	multi.StartHealthChecks(interval, timeout)
 
-	g.providers[providers.ProviderLocal] = multi
-
-	for _, ep := range cfg.Endpoints {
+	for _, ep := range endpoints {
 		if ep.AgoraTunnel != "" {
 			dl.Infof("initialized local endpoint '%s' via agora tunnel '%s'", ep.Name, ep.AgoraTunnel)
 		} else if ep.ZrokShareToken != "" {
@@ -324,7 +298,12 @@ func (g *Gateway) initLocalMulti() error {
 			dl.Infof("initialized local endpoint '%s' at '%s'", ep.Name, ep.BaseURL)
 		}
 	}
-	dl.Infof("initialized multi-endpoint local provider with %d endpoints", len(cfg.Endpoints))
+
+	// the first probe pass runs here, before any listener opens, so discovered
+	// models route on the first request and semantic routing can embed its
+	// exemplars through the catalog.
+	g.catalog = providers.NewCatalog(opts, interval, timeout)
+	dl.Infof("initialized local catalog with %d endpoints and %d models", len(endpoints), len(g.catalog.Models()))
 
 	return nil
 }
@@ -503,6 +482,9 @@ func (g *Gateway) cleanup() {
 			c.Close()
 		}
 	}
+	if g.catalog != nil {
+		g.catalog.Close()
+	}
 	if g.share != nil {
 		g.share.Close()
 	}
@@ -523,7 +505,7 @@ func (g *Gateway) initSemanticRouter(cfg *routing.RoutingConfig) (*routing.Seman
 
 	// initialize embedding client if semantic matching is enabled
 	if cfg.Semantic != nil && cfg.Semantic.Enabled {
-		baseURL, apiKey, httpClient, err := g.resolveRoutingProvider(cfg.Semantic.Provider)
+		baseURL, apiKey, httpClient, err := g.resolveRoutingProvider(cfg.Semantic.Provider, cfg.Semantic.Model)
 		if err != nil {
 			return nil, fmt.Errorf("embedding provider: %w", err)
 		}
@@ -539,7 +521,7 @@ func (g *Gateway) initSemanticRouter(cfg *routing.RoutingConfig) (*routing.Seman
 	var classifierHTTPClient *http.Client
 	if cfg.Classifier != nil && cfg.Classifier.Enabled {
 		var err error
-		classifierBaseURL, classifierAPIKey, classifierHTTPClient, err = g.resolveRoutingProvider(cfg.Classifier.Provider)
+		classifierBaseURL, classifierAPIKey, classifierHTTPClient, err = g.resolveRoutingProvider(cfg.Classifier.Provider, cfg.Classifier.Model)
 		if err != nil {
 			return nil, fmt.Errorf("classifier provider: %w", err)
 		}
@@ -552,27 +534,20 @@ func (g *Gateway) initSemanticRouter(cfg *routing.RoutingConfig) (*routing.Seman
 // resolveRoutingProvider looks up connection details from provider config. it
 // owns the configured-and-usable gate: a missing block, a keyless openai
 // block, and an unknown provider name are all directed errors rather than
-// values that fail later at runtime.
-func (g *Gateway) resolveRoutingProvider(provider string) (baseURL, apiKey string, httpClient *http.Client, err error) {
+// values that fail later at runtime. a local routing client selects through
+// the catalog by the model it is configured with.
+func (g *Gateway) resolveRoutingProvider(provider, model string) (baseURL, apiKey string, httpClient *http.Client, err error) {
 	if g.cfg.Providers == nil {
 		return "", "", nil, fmt.Errorf("routing provider '%s' not configured", provider)
 	}
 
 	switch provider {
 	case "local":
-		if g.cfg.Providers.Local == nil {
+		if g.cfg.Providers.Local == nil || g.catalog == nil {
 			return "", "", nil, fmt.Errorf("routing provider 'local' not configured")
 		}
-		if multi, ok := g.providers[providers.ProviderLocal].(*providers.MultiLocal); ok {
-			baseURL = multi.PrimaryBaseURL()
-			httpClient = multi.RoundRobinClient()
-		} else {
-			baseURL = g.cfg.Providers.Local.BaseURL
-			if baseURL == "" {
-				baseURL = "http://localhost:11434"
-			}
-			httpClient = g.localHTTPClient
-		}
+		baseURL = g.catalog.PrimaryBaseURL()
+		httpClient = g.catalog.HTTPClient(model)
 	case "openai":
 		if g.cfg.Providers.OpenAI == nil {
 			return "", "", nil, fmt.Errorf("routing provider 'openai' not configured")

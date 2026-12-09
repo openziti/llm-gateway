@@ -17,21 +17,32 @@ Requests and responses follow the [OpenAI API format](https://platform.openai.co
 
 ## Model Routing
 
-Models are routed to providers by prefix matching on the model name:
+The gateway decides where a model lives, in a fixed order, after semantic routing and capability aliases have resolved the model and after the key's permission check:
 
-| Prefix | Provider |
-|---|---|
-| `gpt-*`, `o1-*`, `o3-*` | OpenAI |
-| `claude-*` | Anthropic |
-| everything else | Local (configured as `local`) |
+1. If a local endpoint serves the model -- the [catalog](multi-endpoint.md) holds it -- the request goes to that model's pool of local endpoints.
+2. Otherwise, a name with a hosted provider's prefix goes to that provider:
 
-Matching is case-insensitive. A request for `gpt-4` goes to OpenAI; a request for `claude-haiku-4-5-20251001` goes to Anthropic; a request for `llama3` or `qwen3-vl:30b` goes to the local provider. The local provider is configured under the `local` key in the YAML config -- it works with any OpenAI-compatible backend.
+   | Prefix | Provider | |---|---| | `gpt-*`, `o1-*`, `o3-*` | OpenAI | | `claude-*` | Anthropic |
 
-If the target provider isn't configured, the gateway returns an error:
+   Prefix matching is case-insensitive. 3. Otherwise the gateway refuses the request itself.
+
+**A locally served model wins, whatever it is called.** A local `gpt-oss:20b` is served by the local endpoint that has it, whether or not OpenAI is configured. Catalog ids match exactly.
+
+**A name nobody serves is refused at the gateway, and no backend is touched.** A request for a model no local endpoint serves and no hosted prefix claims gets a `404`:
+
+```json
+{"error": {"message": "model 'qwen3.8-27' not found", "type": "not_found_error"}}
+```
+
+A backend that answers to model names it doesn't list -- a server that ignores the `model` field is the common case -- needs a [`models` declaration](multi-endpoint.md#which-models-an-endpoint-serves) for the names it should receive.
+
+A model the catalog holds whose endpoints all fail to answer gets a `503 service_unavailable` from the gateway; see [failover](multi-endpoint.md#failover). If the provider a prefix names isn't configured, the gateway returns an error:
 
 ```json
 {"error": {"message": "provider 'openai' is not configured", "type": "invalid_request_error"}}
 ```
+
+None of these refusals writes a usage record.
 
 ## OpenAI Provider
 
@@ -112,9 +123,9 @@ The local provider is a direct pass-through to any OpenAI-compatible backend. Ch
 
 Configured under the `local` key in the YAML config. The config key name does not restrict which backends can be used.
 
-Model listing tries `GET {base_url}/v1/models` first (the standard OpenAI-compatible endpoint), falling back to Ollama's native `GET {base_url}/api/tags` if needed.
+Each local endpoint's models are discovered from `GET {base_url}/v1/models` (the standard OpenAI-compatible endpoint), falling back to Ollama's native `GET {base_url}/api/tags` if needed, or declared in config. A request reaches a local endpoint only through the catalog, and only one that serves the requested model. A single `base_url` is a catalog of one endpoint, named `local`, and is health-checked like any other.
 
-For multi-endpoint load balancing and failover, see [docs/multi-endpoint.md](multi-endpoint.md).
+For the catalog, declarations, pools, and failover, see [docs/multi-endpoint.md](multi-endpoint.md).
 
 ## Streaming
 

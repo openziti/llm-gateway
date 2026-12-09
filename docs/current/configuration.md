@@ -130,11 +130,14 @@ providers:
     base_url: "http://localhost:11434"  # optional (default: http://localhost:11434)
     zrok_share_token: ""                # optional: reach the backend through a zrok share
     agora_tunnel: ""                    # optional: reach the backend through an Agora tunnel (wins over zrok)
+    models: ["llama3"]                  # optional: declare the models served; omit to discover them
 ```
+
+The single form is a catalog of one endpoint, named `local`, probed and health-checked like any endpoint; `health_check` applies to it too.
 
 ### Local Backend (Multi-Endpoint)
 
-When `endpoints` is present, it replaces `base_url` and `zrok_share_token`. See [docs/multi-endpoint.md](multi-endpoint.md) for details.
+When `endpoints` is present, it replaces `base_url`, `zrok_share_token`, `agora_tunnel`, and `models`, which then belong on each endpoint; any of them left at the top level fails startup. See [docs/multi-endpoint.md](multi-endpoint.md) for details.
 
 ```yaml
 providers:
@@ -147,10 +150,17 @@ providers:
         base_url: "http://10.0.0.2:11434"
       - name: remote
         zrok_share_token: "abc123"
+        models: ["qwen3.8-27b"] # optional: declare the models served; omit to discover them
     health_check:
-      interval_seconds: 30   # default: 30
-      timeout_seconds: 5     # default: 5
+      interval_seconds: 60   # default: 60
+      timeout_seconds: 30    # default: 30
 ```
+
+These fail startup with an error naming the field:
+
+- an endpoint with no `name`, or two endpoints with the same one;
+- a `models` list that is present but empty (omit it to discover), or that holds an empty id;
+- a top-level `base_url`, `agora_tunnel`, `zrok_share_token`, or `models` beside `endpoints` ("move it onto an endpoint").
 
 ### Connecting Providers via Zrok
 
@@ -186,7 +196,7 @@ This is useful for debugging semantic routing decisions -- it shows exactly what
 1. Load the YAML file; strictly bind and validate `api_keys`; resolve environment references and normalize defaults.
 2. Apply CLI flag overrides.
 3. Initialize Agora, attach every provider and key-source dial tunnel, and prepare serving when enabled.
-4. Initialize providers and the model-to-provider router.
+4. Initialize providers, run the first probe of every local endpoint to fill the catalog, and build the router.
 5. Initialize OpenTelemetry metrics when enabled.
 6. Boot-load inline, file, and HTTP key contributions; publish one composed snapshot; start source refresh loops.
 7. Initialize the semantic router when configured.

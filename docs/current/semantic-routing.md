@@ -210,7 +210,7 @@ semantic:
 
 ### Embedding Providers
 
-**Ollama** -- calls `POST /api/embed` with `{"model": "<model>", "input": ["text1", "text2"]}`. No API key needed. When using multi-endpoint mode, embedding requests are sent through the same round-robin client used for chat completions.
+**Ollama** -- calls `POST /api/embed` with `{"model": "<model>", "input": ["text1", "text2"]}`. No API key needed. Embedding requests select through the local [catalog](multi-endpoint.md#selection-for-semantic-routing) by the configured `model`, so they reach only an endpoint serving it, with the same failover as chat completions. The embedding model must be in the catalog -- discovered from an endpoint's listing or declared in its `models` -- or exemplar embedding fails at startup.
 
 **OpenAI** -- calls `POST /v1/embeddings` with an `Authorization: Bearer` header. Requires `api_key` in the provider config.
 

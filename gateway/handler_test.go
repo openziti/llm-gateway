@@ -132,14 +132,9 @@ func TestExplicitModelPassthroughNotRouteRestricted(t *testing.T) {
 	}
 
 	stub := &stubChatProvider{resp: &providers.ChatCompletionResponse{ID: "chatcmpl-stub"}}
-	pmap := map[providers.ProviderType]providers.Provider{providers.ProviderLocal: stub}
-	g := &Gateway{
-		cfg:            &Config{},
-		providers:      pmap,
-		router:         providers.NewRouter(pmap),
-		semanticRouter: sr,
-		keyStore:       mustKeyStore(t, []keys.EntryConfig{{Name: "restricted", Key: "sk-gw-test", AllowedRoutes: []string{"coding"}}}),
-	}
+	g := gatewayForCompletion(t, stub, false)
+	g.semanticRouter = sr
+	g.keyStore = mustKeyStore(t, []keys.EntryConfig{{Name: "restricted", Key: "sk-gw-test", AllowedRoutes: []string{"coding"}}})
 	handler := g.newHandler()
 
 	// an explicit model selects no semantic route; a route-restricted key must
@@ -174,13 +169,8 @@ func TestCapabilityModelAliasResolvesBeforeDispatch(t *testing.T) {
 	stub := &stubChatProvider{resp: &providers.ChatCompletionResponse{
 		ID: "chatcmpl-capability", Model: "upstream-alias",
 	}}
-	pmap := map[providers.ProviderType]providers.Provider{providers.ProviderLocal: stub}
-	g := &Gateway{
-		cfg:            &Config{},
-		providers:      pmap,
-		router:         providers.NewRouter(pmap),
-		semanticRouter: sr,
-	}
+	g := gatewayForCompletion(t, stub, false)
+	g.semanticRouter = sr
 	handler := g.newHandler()
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"sterling-capability:sterling-classes/v1/frontier-coding","messages":[{"role":"user","content":"hi"}]}`,
@@ -299,15 +289,89 @@ func TestStreamingDoneEmitsDoneSentinel(t *testing.T) {
 	}
 }
 
-func gatewayForCompletion(t *testing.T, provider providers.Provider, authenticated bool) *Gateway {
+// providerBackend serves a stub provider as an OpenAI-compatible backend, so a
+// test's local completions travel the real path: router, catalog, pool, and
+// Local's wire decoding. an APIError becomes the upstream's error envelope; any
+// other error becomes a body Local cannot decode.
+func providerBackend(t *testing.T, provider providers.Provider) *httptest.Server {
 	t.Helper()
-	pmap := map[providers.ProviderType]providers.Provider{providers.ProviderLocal: provider}
-	g := &Gateway{cfg: &Config{}, providers: pmap, router: providers.NewRouter(pmap)}
+	writeErr := func(w http.ResponseWriter, err error) {
+		var apiErr *providers.APIError
+		if errors.As(err, &apiErr) {
+			providers.WriteError(w, apiErr, providers.StatusCodeForError(apiErr.Type))
+			return
+		}
+		io.WriteString(w, err.Error())
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			io.WriteString(w, `{"object":"list","data":[{"id":"llama3","object":"model"}]}`)
+			return
+		}
+		var req providers.ChatCompletionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("backend decode: %v", err)
+			return
+		}
+		if !req.Stream {
+			resp, err := provider.ChatCompletion(r.Context(), &req)
+			if err != nil {
+				writeErr(w, err)
+				return
+			}
+			json.NewEncoder(w).Encode(resp)
+			return
+		}
+		events, err := provider.ChatCompletionStream(r.Context(), &req)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		// a stub that closes its channel without Done ends the stream with no
+		// [DONE], which is the truncation the handler tests assert on.
+		sse := providers.NewSSEWriter(w)
+		sse.WriteHeaders()
+		for event := range events {
+			switch {
+			case event.Err != nil:
+				var apiErr *providers.APIError
+				if !errors.As(event.Err, &apiErr) {
+					apiErr = providers.ErrProviderError(event.Err.Error())
+				}
+				sse.WriteError(apiErr)
+			case event.Done:
+				sse.WriteDone()
+			case event.Usage != nil:
+				sse.WriteChunk(&providers.StreamChunk{Choices: []providers.Choice{}, Usage: event.Usage})
+			case event.Chunk != nil:
+				sse.WriteChunk(event.Chunk)
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// gatewayForUpstream builds a gateway whose catalog holds 'llama3' on one
+// endpoint at upstreamURL.
+func gatewayForUpstream(t *testing.T, upstreamURL string, authenticated bool) *Gateway {
+	t.Helper()
+	catalog := providers.NewCatalog([]providers.EndpointOption{
+		{Name: "local", BaseURL: upstreamURL, Models: []string{"llama3"}},
+	}, time.Hour, 5*time.Second)
+	t.Cleanup(func() { catalog.Close() })
+	pmap := map[providers.ProviderType]providers.Provider{}
+	g := &Gateway{cfg: &Config{}, providers: pmap, catalog: catalog, router: providers.NewRouter(catalog, pmap)}
 	if authenticated {
 		g.keyStore = mustKeyStore(t, []keys.EntryConfig{{Name: "agent", Key: "sk-gw-test"}})
 		t.Cleanup(func() { g.keyStore.Close() })
 	}
 	return g
+}
+
+func gatewayForCompletion(t *testing.T, provider providers.Provider, authenticated bool) *Gateway {
+	t.Helper()
+	return gatewayForUpstream(t, providerBackend(t, provider).URL, authenticated)
 }
 
 func completionRequest(streaming bool) *http.Request {
@@ -597,8 +661,8 @@ func TestCompletionErrorAttribution(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			output := captureGatewayLogs(t, true)
-			provider := tt.provider
-			if provider == nil {
+			var g *Gateway
+			if tt.provider == nil {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if len(r.Header.Values(runHeader)) != 0 {
 						t.Error("run header reached upstream")
@@ -608,9 +672,10 @@ func TestCompletionErrorAttribution(t *testing.T) {
 					io.WriteString(w, `{"error":{"message":"upstream overloaded"}}`)
 				}))
 				defer server.Close()
-				provider = providers.NewLocal(server.URL)
+				g = gatewayForUpstream(t, server.URL, true)
+			} else {
+				g = gatewayForCompletion(t, tt.provider, true)
 			}
-			g := gatewayForCompletion(t, provider, true)
 			reader := gatewayMetricReader(t, g)
 			rr := httptest.NewRecorder()
 			r := completionRequest(tt.streaming)

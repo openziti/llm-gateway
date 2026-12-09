@@ -160,7 +160,7 @@ providers:
         zrok_share_token: "gpu-c-token"
 ```
 
-The round-robin load balancer selects each endpoint's own HTTP transport per request, so per-endpoint Agora clients slot in with no extra wiring. Per-endpoint health checks ride each endpoint's own client, so an Agora-tunneled endpoint's health reflects real tunnel reachability -- a down tunnel marks the endpoint unhealthy and rotates it out.
+The catalog selects each endpoint's own HTTP transport per request, so per-endpoint Agora clients slot in with no extra wiring. Per-endpoint health checks ride each endpoint's own client, so an Agora-tunneled endpoint's health reflects real tunnel reachability -- a down tunnel marks the endpoint unhealthy and rotates it out.
 
 ### Semantic routing
 
@@ -185,7 +185,7 @@ providers:
 
 Setting `listen` opts back into a local TCP listener alongside the overlay.
 
-**Local inference over Agora (primary dial pattern).** Each local endpoint is exposed by its own `agora tunnel serve --mode http --backend http://localhost:11434` next to the inference server and named in a `LocalEndpointConfig.agora_tunnel`. Round-robin balances across the overlay tunnels; the embedding matcher and classifier reach local inference through the same rotating transport for free.
+**Local inference over Agora (primary dial pattern).** Each local endpoint is exposed by its own `agora tunnel serve --mode http --backend http://localhost:11434` next to the inference server and named in a `LocalEndpointConfig.agora_tunnel`. The catalog sends each request to the tunnels of the endpoints serving its model; the embedding matcher and classifier reach local inference through the same catalog for free.
 
 **Cloud egress over Agora (secondary dial pattern).** `providers.open_ai.agora_tunnel: openai-egress`, where `openai-egress` is an `agora tunnel serve` raw TCP passthrough to `api.openai.com:443`. The provider keeps its real `https://api.openai.com` base URL; TLS rides the tunnel end-to-end and the relay sees only ciphertext. Used when the gateway has no direct internet route and must exit through a controlled relay.
 

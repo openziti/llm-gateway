@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -40,19 +41,8 @@ func (g *Gateway) newHandler() http.Handler {
 }
 
 func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	var allModels []providers.Model
-
-	// collect models from all providers
-	for pt, p := range g.providers {
-		models, err := p.ListModels(ctx)
-		if err != nil {
-			dl.Errorf("error listing models from %s: %v", pt, err)
-			continue
-		}
-		allModels = append(allModels, models...)
-	}
+	// every model the catalog holds, servable or not, then the hosted lists.
+	allModels := g.router.Models(r.Context())
 
 	if g.semanticRouter != nil && g.semanticRouter.Enabled() {
 		allModels = append(allModels, providers.Model{
@@ -160,26 +150,49 @@ func (g *Gateway) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	provider, providerType, err := g.router.Route(req.Model)
-	if err != nil {
-		dl.Errorf("routing error for model '%s': %v", req.Model, err)
-		apiErr := providers.ErrProviderNotConfigured(string(providerType))
-		providers.WriteError(w, apiErr, http.StatusBadRequest)
+	// a refusal is the hub's own answer, written before dispatch; like every
+	// other pre-dispatch rejection it writes no usage record.
+	route, refusal := g.router.Route(req.Model)
+	if refusal != nil {
+		dl.Infof("refused model '%s': %s", req.Model, refusal.Err.Message)
+		providers.WriteError(w, refusal.Err, providers.StatusCodeForError(refusal.Err.Type))
 		return
 	}
 
-	dl.Infof("routing model '%s' to %s", req.Model, providerType)
+	dl.Infof("routing model '%s' to %s", req.Model, route.Type)
 
 	var result completionResult
 	if req.Stream {
-		result = g.handleStreamingCompletion(ctx, w, provider, &req)
+		result = g.handleStreamingCompletion(ctx, w, route, &req)
 	} else {
-		result = g.handleNonStreamingCompletion(ctx, w, provider, &req)
+		result = g.handleNonStreamingCompletion(ctx, w, route, &req)
+	}
+	if result.unavailable {
+		return
 	}
 	g.meterCompletion(ctx, usageRecord{
-		key: keyName, run: run, provider: string(providerType), model: req.Model,
+		key: keyName, run: run, provider: string(route.Type), model: req.Model,
 		streaming: req.Stream, duration: time.Since(start),
 	}, result)
+}
+
+// completer is what a completion is dispatched through: a route, in practice.
+type completer interface {
+	ChatCompletion(ctx context.Context, req *providers.ChatCompletionRequest) (*providers.ChatCompletionResponse, error)
+	ChatCompletionStream(ctx context.Context, req *providers.ChatCompletionRequest) (<-chan providers.StreamEvent, error)
+}
+
+// writeUnavailable answers an exhausted pool with the hub's 503. it is a
+// refusal, not a provider error: no member answered.
+func writeUnavailable(w http.ResponseWriter, err error) bool {
+	var unavailable *providers.UnavailableError
+	if !errors.As(err, &unavailable) {
+		return false
+	}
+	dl.Infof("refused: %v", unavailable)
+	apiErr := unavailable.APIError()
+	providers.WriteError(w, apiErr, providers.StatusCodeForError(apiErr.Type))
+	return true
 }
 
 // logAndAuthorizeDecision is the single owner of key->route authorization for
@@ -215,9 +228,12 @@ func (g *Gateway) logAndAuthorizeDecision(ctx context.Context, w http.ResponseWr
 	return false
 }
 
-func (g *Gateway) handleNonStreamingCompletion(ctx context.Context, w http.ResponseWriter, provider providers.Provider, req *providers.ChatCompletionRequest) completionResult {
+func (g *Gateway) handleNonStreamingCompletion(ctx context.Context, w http.ResponseWriter, provider completer, req *providers.ChatCompletionRequest) completionResult {
 	resp, err := provider.ChatCompletion(ctx, req)
 	if err != nil {
+		if writeUnavailable(w, err) {
+			return completionResult{unavailable: true}
+		}
 		return completionResult{errorType: g.writeProviderError(w, err)}
 	}
 
@@ -233,7 +249,7 @@ func (g *Gateway) handleNonStreamingCompletion(ctx context.Context, w http.Respo
 	return completionResult{usage: resp.Usage, id: resp.ID}
 }
 
-func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.ResponseWriter, provider providers.Provider, req *providers.ChatCompletionRequest) completionResult {
+func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.ResponseWriter, provider completer, req *providers.ChatCompletionRequest) completionResult {
 	sse := providers.NewSSEWriter(w)
 	if sse == nil {
 		providers.WriteError(w, providers.NewAPIError("streaming not supported", providers.ErrorTypeServer), http.StatusInternalServerError)
@@ -242,6 +258,9 @@ func (g *Gateway) handleStreamingCompletion(ctx context.Context, w http.Response
 
 	events, err := provider.ChatCompletionStream(ctx, req)
 	if err != nil {
+		if writeUnavailable(w, err) {
+			return completionResult{unavailable: true}
+		}
 		return completionResult{errorType: g.writeProviderError(w, err)}
 	}
 

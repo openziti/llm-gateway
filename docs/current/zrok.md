@@ -98,11 +98,11 @@ providers:
         zrok_share_token: "gpu-box-token"
 ```
 
-Each endpoint with a `zrok_share_token` gets its own zrok access and HTTP client. The round-robin load balancer uses whichever transport (direct or zrok) is configured per endpoint.
+Each endpoint with a `zrok_share_token` gets its own zrok access and HTTP client. The catalog uses whichever transport (direct or zrok) is configured per endpoint, for its probes and its requests alike.
 
 ### Embedding and Classifier Providers
 
-When semantic routing is configured with `provider: local` and the local provider is in multi-endpoint mode, embedding and classifier requests are sent through the same round-robin client used for chat completions. This means they automatically benefit from the same load distribution and failover behavior.
+When semantic routing is configured with `provider: local`, embedding and classifier requests select through the catalog by the model each is configured with, over the chosen endpoint's own transport, with the same failover as chat completions. Both models must be in the catalog: discovered from an endpoint's listing, or declared in its `models`.
 
 ## Prerequisites
 

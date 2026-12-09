@@ -104,13 +104,15 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 llm-gateway run config.yaml
 ```
 
-The gateway routes requests by model name prefix:
+The gateway routes a model to the local backend that serves it, and otherwise by model name prefix:
 
-| Prefix | Provider |
+| Model | Provider |
 |---|---|
+| served by a local endpoint | Local (configured as `local`) |
 | `gpt-*`, `o1-*`, `o3-*` | OpenAI |
 | `claude-*` | Anthropic |
-| everything else | Local (configured as `local`) |
+
+A name that matches none of these is refused with a `404`. See [providers.md](providers.md#model-routing).
 
 All three providers speak the same OpenAI-compatible format -- the Anthropic translation is handled transparently. A client can switch between `gpt-4`, `claude-sonnet-4-20250514`, and `llama3` just by changing the `model` field.
 
@@ -288,7 +290,7 @@ See [semantic-routing.md](semantic-routing.md) for threshold tuning, comparison 
 
 ## 6. Scaling with Multi-Endpoint Load Balancing
 
-When you have multiple inference backends (Ollama, vLLM, or any OpenAI-compatible server), the gateway can distribute requests across them with weighted round-robin and automatic failover. Replace `base_url` with an `endpoints` list:
+When you have multiple inference backends (Ollama, vLLM, or any OpenAI-compatible server), the gateway keeps a catalog of which backend serves which model, and sends each request only to the backends that serve its model, with weighted rotation and automatic failover among them. Replace `base_url` with an `endpoints` list:
 
 ```yaml
 providers:
@@ -300,13 +302,13 @@ providers:
         base_url: "http://10.0.0.2:11434"
         weight: 2
     health_check:
-      interval_seconds: 30
-      timeout_seconds: 5
+      interval_seconds: 60
+      timeout_seconds: 30
 ```
 
-The `weight` controls traffic proportion -- the remote GPU above gets ~2x the requests of the local one. Health checks run in the background; if an endpoint goes down, traffic automatically shifts to the remaining healthy endpoints.
+The `weight` controls traffic proportion among endpoints serving the same model -- the remote GPU above gets ~2x the requests of the local one for a model both serve. Health checks run in the background; if an endpoint goes down, its traffic shifts to the remaining healthy endpoints that serve the same model.
 
-Embedding and classifier requests (when using `provider: local` for semantic routing) use the same round-robin distribution.
+Embedding and classifier requests (when using `provider: local` for semantic routing) select through the same catalog by their configured model.
 
 See [multi-endpoint.md](multi-endpoint.md) for failover behavior and more examples.
 

@@ -1,0 +1,353 @@
+package providers
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/michaelquigley/df/dl"
+)
+
+// EndpointOption configures one local endpoint of the catalog.
+type EndpointOption struct {
+	Name       string
+	BaseURL    string
+	HTTPClient *http.Client // nil for default
+	Weight     int          // rotation weight inside each pool (default: 1)
+	Models     []string     // nil: discovered; non-nil: declared
+}
+
+// Catalog is the hub's record of which local endpoint serves which model id,
+// and the only way a request reaches a local endpoint. the endpoints serving a
+// model form that model's pool.
+type Catalog struct {
+	endpoints []*endpoint // config order
+	index     atomic.Pointer[catalogIndex]
+	interval  time.Duration
+	timeout   time.Duration
+
+	lastCheckAt time.Time // when the last probe pass ran (detects VM sleep)
+	cancel      context.CancelFunc
+	done        chan struct{}
+}
+
+// catalogIndex is immutable and swapped whole.
+type catalogIndex struct {
+	pools  map[string]*pool // by exact model id
+	models []Model          // listing order: endpoint config order, first occurrence wins
+}
+
+// NewCatalog builds the catalog, runs the first probe of every endpoint
+// concurrently, and returns once all have answered or timed out, so the
+// catalog is filled before any listener opens. later probe passes run in the
+// background every interval.
+func NewCatalog(opts []EndpointOption, interval, timeout time.Duration) *Catalog {
+	c := newCatalog(opts, interval, timeout)
+	c.bootPass()
+	c.start()
+	return c
+}
+
+func newCatalog(opts []EndpointOption, interval, timeout time.Duration) *Catalog {
+	c := &Catalog{
+		interval: interval,
+		timeout:  timeout,
+		done:     make(chan struct{}),
+	}
+	for _, opt := range opts {
+		var l *Local
+		if opt.HTTPClient != nil {
+			l = NewLocalWithClient(opt.BaseURL, opt.HTTPClient)
+		} else {
+			l = NewLocal(opt.BaseURL)
+		}
+		weight := opt.Weight
+		if weight <= 0 {
+			weight = 1
+		}
+		c.endpoints = append(c.endpoints, &endpoint{
+			name:     opt.Name,
+			local:    l,
+			weight:   weight,
+			declared: opt.Models,
+			healthy:  true,
+		})
+	}
+	c.rebuildIndex()
+	return c
+}
+
+// rebuildIndex derives the pools and the listing from every endpoint's
+// current models.
+func (c *Catalog) rebuildIndex() {
+	idx := &catalogIndex{pools: make(map[string]*pool)}
+	members := make(map[string][]*endpoint)
+	var order []string
+	for _, ep := range c.endpoints {
+		for _, m := range ep.models() {
+			if _, seen := members[m.ID]; !seen {
+				order = append(order, m.ID)
+				idx.models = append(idx.models, m)
+			}
+			members[m.ID] = append(members[m.ID], ep)
+		}
+	}
+	for _, id := range order {
+		idx.pools[id] = newPool(id, members[id])
+	}
+	c.index.Store(idx)
+}
+
+// pool returns the pool serving model, or nil when the catalog does not hold
+// it. ids match exactly.
+func (c *Catalog) pool(model string) *pool {
+	return c.index.Load().pools[model]
+}
+
+// Holds reports whether the catalog holds model.
+func (c *Catalog) Holds(model string) bool {
+	return c.pool(model) != nil
+}
+
+// Models returns every model the catalog holds, servable or not.
+func (c *Catalog) Models() []Model {
+	models := c.index.Load().models
+	out := make([]Model, len(models))
+	copy(out, models)
+	return out
+}
+
+// PrimaryBaseURL returns the first endpoint's base URL, for the routing
+// clients; the catalog's transport replaces scheme and host on every request.
+func (c *Catalog) PrimaryBaseURL() string {
+	return c.endpoints[0].local.baseURL
+}
+
+func (c *Catalog) bootPass() {
+	now := time.Now()
+	c.lastCheckAt = now
+	var wg sync.WaitGroup
+	for _, ep := range c.endpoints {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.probe(ep, now)
+		}()
+	}
+	wg.Wait()
+	c.rebuildIndex()
+}
+
+func (c *Catalog) start() {
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	go func() {
+		defer close(c.done)
+		ticker := time.NewTicker(c.interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				c.checkAll()
+			}
+		}
+	}()
+}
+
+const (
+	maxBackoffMultiplier = 10              // cap backoff at 10x the base interval
+	staggerDelay         = 5 * time.Second // delay between endpoint checks after VM wake
+)
+
+// checkAll runs one sequential probe pass. failing endpoints are rechecked
+// with exponential backoff (up to 10x the base interval) to avoid hammering
+// infrastructure that is rate-limiting.
+func (c *Catalog) checkAll() {
+	now := time.Now()
+
+	// detect VM sleep: if elapsed time since last check is more than 2x the
+	// interval, the system likely slept and all zrok sessions are stale.
+	// stagger the checks to avoid flooding the controller with re-auth requests.
+	stagger := !c.lastCheckAt.IsZero() && now.Sub(c.lastCheckAt) > c.interval*2
+	if stagger {
+		dl.Infof("detected long gap since last health check (%s), staggering endpoint checks", now.Sub(c.lastCheckAt).Round(time.Second))
+	}
+	c.lastCheckAt = now
+
+	changed := false
+	for i, ep := range c.endpoints {
+		if stagger && i > 0 {
+			time.Sleep(staggerDelay)
+		}
+
+		ep.mu.RLock()
+		skip := now.Before(ep.nextCheck)
+		ep.mu.RUnlock()
+		if skip {
+			continue
+		}
+
+		if c.probe(ep, now) {
+			changed = true
+		}
+	}
+	if changed {
+		c.rebuildIndex()
+	}
+}
+
+// probe asks one endpoint for its model list under the probe timeout. healthy
+// means the list came back; the list becomes the endpoint's listing. it reports
+// whether the endpoint's model set changed.
+func (c *Catalog) probe(ep *endpoint, now time.Time) (modelsChanged bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	defer cancel()
+
+	began := time.Now()
+	listed, err := ep.local.ListModels(ctx)
+	took := time.Since(began)
+	healthy := err == nil
+
+	ep.mu.Lock()
+	ep.probedAt = began
+	ep.probeTook = took
+	if healthy {
+		ep.consecutiveFails = 0
+		ep.nextCheck = time.Time{}
+	} else {
+		ep.consecutiveFails++
+		backoff := min(ep.consecutiveFails, maxBackoffMultiplier)
+		ep.nextCheck = now.Add(time.Duration(backoff) * c.interval)
+	}
+	ep.mu.Unlock()
+
+	if healthy {
+		var mismatch *Mismatch
+		var mismatchChanged bool
+		modelsChanged, mismatch, mismatchChanged = ep.recordListing(listed)
+		if mismatchChanged {
+			logMismatch(ep.name, mismatch)
+		}
+	} else {
+		dl.Errorf("health check '%s' failed: %v", ep.name, err)
+	}
+
+	if ep.setHealthy(healthy) {
+		if healthy {
+			dl.Infof("endpoint '%s' is now healthy", ep.name)
+		} else {
+			dl.Infof("endpoint '%s' is now unhealthy", ep.name)
+		}
+	}
+	return modelsChanged
+}
+
+func logMismatch(name string, mm *Mismatch) {
+	if mm == nil {
+		dl.Infof("endpoint '%s' now lists what it declares", name)
+		return
+	}
+	dl.Warnf("endpoint '%s' declares models its listing lacks [%s] and lists models it does not declare [%s]; routing keeps to the declaration",
+		name, strings.Join(mm.Missing, ", "), strings.Join(mm.Extra, ", "))
+}
+
+// HTTPClient returns a client whose transport dispatches each request to the
+// pool for model, chosen at request time, with the same per-pool failover. it
+// serves the calls the hub makes on its own behalf: semantic routing's
+// embeddings and classifier.
+func (c *Catalog) HTTPClient(model string) *http.Client {
+	return &http.Client{Transport: &catalogTransport{catalog: c, model: model}}
+}
+
+// catalogTransport retargets each request at the chosen member's base URL over
+// that member's own transport.
+type catalogTransport struct {
+	catalog *Catalog
+	model   string
+}
+
+func (t *catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	p := t.catalog.pool(t.model)
+	if p == nil {
+		return nil, fmt.Errorf("model '%s' is not served by any local endpoint", t.model)
+	}
+	var resp *http.Response
+	attempts := 0
+	err := p.dispatch(func(ep *endpoint) error {
+		// a consumed body without GetBody cannot be replayed safely; fail
+		// rather than send a drained reader to the next endpoint.
+		if attempts > 0 && req.Body != nil && req.GetBody == nil {
+			return fmt.Errorf("request body cannot be replayed to another endpoint")
+		}
+		attempts++
+		r, err := doWithEndpoint(ep, req)
+		resp = r
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func doWithEndpoint(ep *endpoint, origReq *http.Request) (*http.Response, error) {
+	epURL, err := url.Parse(ep.local.baseURL)
+	if err != nil {
+		return nil, fmt.Errorf("bad endpoint URL: %w", err)
+	}
+
+	req := origReq.Clone(origReq.Context())
+	req.URL.Scheme = epURL.Scheme
+	req.URL.Host = epURL.Host
+	req.Host = epURL.Host
+
+	// Clone shares the Body reader; give each attempt a fresh one so a
+	// failed-over request never sends a drained reader.
+	if origReq.GetBody != nil {
+		body, err := origReq.GetBody()
+		if err != nil {
+			return nil, fmt.Errorf("recreate request body: %w", err)
+		}
+		req.Body = body
+	}
+
+	transport := ep.local.client.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+
+	// buffer the body here so a mid-read network failure (the connection ending
+	// with io.ErrUnexpectedEOF after headers arrived) is caught in the retry
+	// loop rather than surfacing to the caller once RoundTrip has "succeeded".
+	// this transport serves only the non-streaming embedding/classifier clients,
+	// which read the whole body anyway, so buffering costs nothing extra.
+	body, readErr := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return resp, nil
+}
+
+// Close stops the probe loop.
+func (c *Catalog) Close() error {
+	if c.cancel != nil {
+		c.cancel()
+		<-c.done
+	}
+	return nil
+}

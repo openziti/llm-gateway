@@ -62,6 +62,7 @@ type LocalConfig struct {
 	BaseURL        string
 	ZrokShareToken string
 	AgoraTunnel    string
+	Models         []string // single form: declares the pool of one
 	Endpoints      []LocalEndpointConfig
 	HealthCheck    *HealthCheckConfig
 }
@@ -72,6 +73,7 @@ type LocalEndpointConfig struct {
 	ZrokShareToken string
 	AgoraTunnel    string
 	Weight         int
+	Models         []string // nil: discovered; non-nil: declared
 }
 
 type HealthCheckConfig struct {
@@ -244,6 +246,15 @@ func (c *Config) validateProviders() error {
 		if l.ZrokShareToken != "" {
 			return fmt.Errorf("providers.local.zrok_share_token is ignored in multi-endpoint mode; move it onto an endpoint")
 		}
+		if l.Models != nil {
+			return fmt.Errorf("providers.local.models is ignored in multi-endpoint mode; move it onto an endpoint")
+		}
+		if l.BaseURL != "" {
+			return fmt.Errorf("providers.local.base_url is ignored in multi-endpoint mode; move it onto an endpoint")
+		}
+	}
+	if err := c.validateLocalCatalog(); err != nil {
+		return err
 	}
 
 	// a written base_url the gateway cannot dial is configuration it cannot
@@ -268,6 +279,50 @@ func (c *Config) validateProviders() error {
 			if err := validateBaseURL(field, l.Endpoints[i].BaseURL); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// validateLocalCatalog enforces what the catalog keys on: every endpoint has a
+// name no other endpoint has, and a models declaration names at least one
+// model, each by a non-empty id. an omitted models list means discovery; an
+// empty one would declare an endpoint that serves nothing.
+func (c *Config) validateLocalCatalog() error {
+	l := c.Providers.Local
+	if l == nil {
+		return nil
+	}
+	if len(l.Endpoints) == 0 {
+		return validateModels("providers.local.models", l.Models)
+	}
+	names := make(map[string]int, len(l.Endpoints))
+	for i, ep := range l.Endpoints {
+		name := strings.TrimSpace(ep.Name)
+		if name == "" {
+			return fmt.Errorf("providers.local.endpoints[%d].name is required", i)
+		}
+		if first, dup := names[name]; dup {
+			return fmt.Errorf("providers.local.endpoints[%d].name '%s' is already used by providers.local.endpoints[%d]", i, name, first)
+		}
+		names[name] = i
+		if err := validateModels(fmt.Sprintf("providers.local.endpoints[%d].models", i), ep.Models); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateModels(field string, models []string) error {
+	if models == nil {
+		return nil
+	}
+	if len(models) == 0 {
+		return fmt.Errorf("%s is empty; omit it to discover the endpoint's models, or name at least one", field)
+	}
+	for i, id := range models {
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("%s[%d] is empty", field, i)
 		}
 	}
 	return nil

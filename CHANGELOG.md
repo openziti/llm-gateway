@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+CHANGE: **A model name that no local endpoint serves and no hosted prefix claims is refused with `404`**, where it used to be forwarded to a local backend to see what happened. A backend that answers to names it doesn't list -- a server that ignores the `model` field is the common case -- needs a `models` declaration for the names it should receive. See [docs/current/providers.md](docs/current/providers.md#model-routing).
+
+CHANGE: **Every local endpoint needs a `name`, unique among the endpoints**, and an endpoint without one now fails startup. The documentation already said every endpoint has one; the gateway now keys endpoints by it. A top-level `providers.local.base_url` beside `endpoints` is now refused at startup too, where it used to be silently ignored; move it onto an endpoint.
+
+FIX: A request for a local model reaches only the endpoints that serve it, for completions, streams, and semantic routing's embedding and classifier calls alike. The gateway used to rotate through every endpoint regardless of model, so in a lab where hosts carry different models about half the requests got another host's not-found error. See [docs/current/multi-endpoint.md](docs/current/multi-endpoint.md).
+
+FEATURE: A local endpoint can declare the models it serves with `models`, replacing discovery from its own listing. A declared model stays routable while its endpoint is down, and a listing that disagrees with the declaration is logged and ignored. See [docs/current/multi-endpoint.md](docs/current/multi-endpoint.md#which-models-an-endpoint-serves).
+
+CHANGE: A locally served model wins whatever it is called: a local `gpt-oss:20b` is served locally, not sent to OpenAI because of its prefix.
+
+CHANGE: `/v1/models` lists every model the local catalog holds, including one whose endpoint is down, then the hosted providers' lists. It used to be the union of whatever the healthy endpoints listed at the moment of the call.
+
+CHANGE: When every endpoint serving a model fails with a network error, the gateway answers `503 service_unavailable` naming the model, where it answered `500` with the last endpoint's error. It is a refusal and writes no usage record.
+
+CHANGE: The single-`base_url` local provider is now health-checked like an endpoint, and `health_check` applies to it. Its models are probed at startup, before the gateway starts listening.
+
 ## v0.1.8
 
 FEATURE: Prompt and completion token metrics now carry `key` and `streaming` labels on both completion paths. OpenAI and local streaming requests ask upstream for usage and consume it without exposing usage chunks to clients; Anthropic assembles cumulative usage totals. Each request meters the latest reported total once, and backends that report no usage increment no token counters. See [docs/current/metrics.md](docs/current/metrics.md).

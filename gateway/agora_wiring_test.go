@@ -66,12 +66,12 @@ func TestEndpointWiringAgoraBeatsZrok(t *testing.T) {
 	if err := g.initProviders(); err != nil {
 		t.Fatalf("initProviders error: %v", err)
 	}
-	defer g.cleanup() // stops the multi-local health checks
+	defer g.cleanup() // stops the catalog's probe loop
 	if len(dialed) != 1 || dialed[0] != "local-1" {
 		t.Fatalf("expected agora dial for 'local-1' (agora > zrok), got %#v", dialed)
 	}
-	if _, ok := g.providers[providers.ProviderLocal].(*providers.MultiLocal); !ok {
-		t.Fatal("multi-endpoint local provider was not built")
+	if g.catalog == nil {
+		t.Fatal("local catalog was not built")
 	}
 }
 

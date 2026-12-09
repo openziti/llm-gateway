@@ -28,9 +28,10 @@ func runID(r *http.Request) string {
 }
 
 type completionResult struct {
-	usage     *providers.Usage
-	id        string // first completion id written toward the client
-	errorType string // error type written toward the client; empty on success
+	usage       *providers.Usage
+	id          string // first completion id written toward the client
+	errorType   string // error type written toward the client; empty on success
+	unavailable bool   // the pool was exhausted: a refusal, so no usage record
 }
 
 type usageRecord struct {

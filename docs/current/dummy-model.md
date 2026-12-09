@@ -49,7 +49,7 @@ It also serves `GET /v1/models` (advertising the configured `--model` ids) and `
 
 ## Using it as a gateway backend
 
-The gateway routes any model that isn't `gpt-*`/`o1-*`/`o3-*`/`claude-*` to its `local` provider, which calls `<base_url>/v1/chat/completions`. Point `local.base_url` at the dummy:
+The gateway routes a model to the `local` endpoint that serves it, which calls `<base_url>/v1/chat/completions`. The dummy lists its `--model` ids at `/v1/models`, so the gateway discovers them. Point `local.base_url` at the dummy:
 
 ```yaml
 listen: ":8080"

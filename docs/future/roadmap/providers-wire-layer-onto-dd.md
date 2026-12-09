@@ -11,7 +11,7 @@ Move the `providers` package off `encoding/json` and `json` struct tags onto `dd
 
 ## Discussion
 
-Scope: 134 `json` tags (62 in `types.go`, 56 in `anthropic.go`, 16 elsewhere), ~30 encode/decode call sites across `providers`, the handler, `cmd/dummy-model`, and the routing clients. `cmd/dummy-keys` stays as-is — it marshals plain maps on purpose, inside the quality's carve-out.
+Scope: 134 `json` tags (62 in `types.go`, 56 in `anthropic.go`, 16 elsewhere), ~30 encode/decode call sites across `providers`, the handler, `cmd/dummy-model`, and the routing clients, plus the test backends that play the upstream engine (the `providerBackend` adapter in `gateway/handler_test.go`, `fakeBackend` in `providers/catalog_test.go`, `countingBackend` in `gateway/catalog_test.go`, and their kind), which encode the same structs `Local` decodes and move together with the production wire layer. `cmd/dummy-keys` stays as-is — it marshals plain maps on purpose, inside the quality's carve-out.
 
 `df` v1.0.6 cleared the two original blockers: `+opaque` binds an empty-interface field (the four polymorphic fields — message `content`, `stop`, `tool_choice`, tool `parameters`), and `+nullable` emits an explicit null for a nil pointer (intermediate chunks must carry `"finish_reason": null`). `dd.UnbindJSONL` supplies the compact single-line output SSE framing needs.
 
