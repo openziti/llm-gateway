@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-CHANGE: **A model name that no local endpoint serves and no hosted prefix claims is refused with `404`**, where it used to be forwarded to a local backend to see what happened. A backend that answers to names it doesn't list -- a server that ignores the `model` field is the common case -- needs a `models` declaration for the names it should receive. See [docs/current/providers.md](docs/current/providers.md#model-routing).
+CHANGE: **A hosted provider is sent only the models on its own list, and a model name that no local endpoint serves and no hosted provider lists is refused with `404`**. A name used to go to OpenAI or Anthropic by its prefix alone, matched case-insensitively, and anything else was forwarded to a local backend to see what happened. Both providers' lists are now fetched from their own `/v1/models` at startup and refreshed in the background; Anthropic's replaces the list compiled into the gateway, so a new Claude model routes as soon as Anthropic lists it. While a hosted list can't be fetched, a name the gateway can't otherwise place is a `503` naming that provider. A backend that answers to names it doesn't list -- a server that ignores the `model` field is the common case -- needs a `models` declaration for the names it should receive. See [docs/current/providers.md](docs/current/providers.md#model-routing).
 
 CHANGE: **Every local endpoint needs a `name`, unique among the endpoints**, and an endpoint without one now fails startup. The documentation already said every endpoint has one; the gateway now keys endpoints by it. A top-level `providers.local.base_url` beside `endpoints` is now refused at startup too, where it used to be silently ignored; move it onto an endpoint.
 
@@ -10,9 +10,11 @@ FIX: A request for a local model reaches only the endpoints that serve it, for c
 
 FEATURE: A local endpoint can declare the models it serves with `models`, replacing discovery from its own listing. A declared model stays routable while its endpoint is down, and a listing that disagrees with the declaration is logged and ignored. See [docs/current/multi-endpoint.md](docs/current/multi-endpoint.md#which-models-an-endpoint-serves).
 
+FIX: A local model is no longer sent to a hosted provider because of its name's prefix, even while the gateway doesn't know it is local -- after a restart with its host down, say. `gpt-oss:20b` is not on OpenAI's list, so it is refused at the gateway rather than sent out of the lab. A local model served under the exact name of a model a hosted provider lists must be declared with `models` to stay local in that case.
+
 CHANGE: A locally served model wins whatever it is called: a local `gpt-oss:20b` is served locally, not sent to OpenAI because of its prefix.
 
-CHANGE: `/v1/models` lists every model the local catalog holds, including one whose endpoint is down, then the hosted providers' lists. It used to be the union of whatever the healthy endpoints listed at the moment of the call.
+CHANGE: `/v1/models` lists every model the local catalog holds, including one whose endpoint is down, then the hosted providers' lists as the gateway holds them, and asks no backend or hosted API per request. It used to be the union of whatever the healthy endpoints and OpenAI listed at the moment of the call.
 
 CHANGE: When every endpoint serving a model fails with a network error, the gateway answers `503 service_unavailable` naming the model, where it answered `500` with the last endpoint's error. It is a refusal and writes no usage record.
 

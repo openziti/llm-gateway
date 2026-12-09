@@ -81,21 +81,19 @@ curl http://localhost:8080/v1/chat/completions \
 
 ## Provider Routing
 
-Requests are routed based on model name prefix:
+Requests are routed by where the model lives, in a fixed order:
 
-| Model Prefix | Provider |
-|--------------|----------|
-| `gpt-*` | OpenAI |
-| `o1-*` | OpenAI |
-| `o3-*` | OpenAI |
-| `claude-*` | Anthropic |
-| Everything else | Local / self-hosted |
+1. **A local endpoint that serves it.** The gateway keeps a catalog of which local endpoint serves which model, from each endpoint's own model list or from a `models` declaration in config. A locally served model wins whatever it is called, so a local `gpt-oss:20b` stays local.
+2. **A hosted provider that lists it.** OpenAI and Anthropic are each sent only the models on their own lists, fetched when the gateway starts and refreshed in the background. The name's prefix decides nothing.
+3. **Otherwise the gateway refuses it** with a `404`, and no backend is touched.
 
-Any model that doesn't match the OpenAI or Anthropic prefixes is routed to the local provider. It works with any OpenAI-compatible backend — Ollama, vLLM, llama-server, SGLang, or similar.
+A name the gateway can't place while a hosted provider's list is unavailable is a `503`, rather than a guess. Nothing crosses from local to hosted when a local endpoint fails. See [providers.md](docs/current/providers.md#model-routing).
 
-### Multi-Endpoint Load Balancing
+The local provider works with any OpenAI-compatible backend — Ollama, vLLM, llama-server, SGLang, or similar.
 
-Distribute requests across multiple inference backends for load balancing and resilience. When `endpoints` is present, the gateway uses round-robin selection with automatic failover:
+### Multiple Local Endpoints
+
+Spread models across several inference backends. The endpoints serving a model form that model's pool; a request goes only to an endpoint that serves its model, rotating by weight within the pool, with automatic failover:
 
 ```yaml
 providers:
@@ -106,16 +104,17 @@ providers:
         weight: 3
       - name: gpu-box-2
         base_url: "http://10.0.0.2:11434"
+        models: ["qwen3.8-27b"]   # declared, replacing the endpoint's own listing
       - name: remote
         zrok_share_token: "abc123"
     health_check:
-      interval_seconds: 30   # default: 30
-      timeout_seconds: 5     # default: 5
+      interval_seconds: 60   # default: 60
+      timeout_seconds: 30    # default: 30
 ```
 
-Each endpoint can use direct HTTP or a zrok share. The optional `weight` (default: 1) controls the proportion of traffic an endpoint receives — an endpoint with weight 3 gets ~3x the requests of weight 1. A background goroutine pings each endpoint at the configured interval and marks unhealthy endpoints for automatic skip. Network errors during requests also trigger immediate passive failover. All gateway features that use the local provider (chat completions, embeddings, classifier) distribute requests across the endpoint group.
+Each endpoint can use direct HTTP or a zrok share, and every endpoint needs a unique `name`. The optional `weight` (default: 1) controls an endpoint's share of its pools' traffic — an endpoint with weight 3 gets ~3x the requests of weight 1. Each endpoint's model list is probed at startup and then at the configured interval, which also marks unhealthy endpoints for automatic skip; network errors during requests trigger immediate failover to the pool's next member. Semantic routing's embedding and classifier calls select through the same catalog by the model each is configured with.
 
-The endpoints don't all have to run the same software. You can mix Ollama, vLLM, llama-server, or any other OpenAI-compatible server in the same pool — the load balancing layer doesn't care what's behind the URL.
+The endpoints don't all have to run the same software. You can mix Ollama, vLLM, llama-server, or any other OpenAI-compatible server — the catalog cares only which models each one serves. See [multi-endpoint.md](docs/current/multi-endpoint.md).
 
 ## API Endpoints
 
@@ -125,7 +124,7 @@ OpenAI-compatible chat completions endpoint. Supports both streaming (`stream: t
 
 ### GET /v1/models
 
-Returns available models from all configured providers. When semantic routing is enabled, includes an `auto` virtual model that triggers automatic model selection. With multi-endpoint mode, returns the deduplicated union of models from all healthy endpoints.
+Returns every model the local catalog holds, including one whose endpoint is down, then the hosted providers' lists as the gateway holds them; a local model shadows a hosted one of the same name. No backend is queried per request. When semantic routing is enabled, includes an `auto` virtual model that triggers automatic model selection.
 
 ### GET /health
 

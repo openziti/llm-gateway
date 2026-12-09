@@ -42,7 +42,7 @@ func (g *Gateway) newHandler() http.Handler {
 
 func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 	// every model the catalog holds, servable or not, then the hosted lists.
-	allModels := g.router.Models(r.Context())
+	allModels := g.router.Models()
 
 	if g.semanticRouter != nil && g.semanticRouter.Enabled() {
 		allModels = append(allModels, providers.Model{

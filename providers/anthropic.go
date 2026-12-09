@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -366,24 +367,70 @@ func (a *Anthropic) readSSEStream(body io.ReadCloser, events chan<- StreamEvent,
 	}
 }
 
+// anthropicModelsPage is one page of Anthropic's GET /v1/models.
+type anthropicModelsPage struct {
+	Data    []anthropicModel `json:"data"`
+	HasMore bool             `json:"has_more"`
+	LastID  string           `json:"last_id"`
+}
+
+type anthropicModel struct {
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ListModels fetches Anthropic's model list from GET /v1/models, following
+// has_more through every page. by default Anthropic lists active and
+// deprecated models and leaves out retired ones.
 func (a *Anthropic) ListModels(ctx context.Context) ([]Model, error) {
-	// anthropic doesn't have a public models list endpoint, return static list.
-	// current models listed first, then legacy models still available via the API.
-	// see https://docs.anthropic.com/en/docs/about-claude/models/overview
-	return []Model{
-		// current models
-		{ID: "claude-opus-4-6", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-sonnet-4-6", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-haiku-4-5-20251001", Object: "model", OwnedBy: "anthropic"},
-		// legacy models
-		{ID: "claude-sonnet-4-5-20250929", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-opus-4-5-20251101", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-opus-4-1-20250805", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-sonnet-4-20250514", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-opus-4-20250514", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-3-7-sonnet-20250219", Object: "model", OwnedBy: "anthropic"},
-		{ID: "claude-3-haiku-20240307", Object: "model", OwnedBy: "anthropic"},
-	}, nil
+	var models []Model
+	afterID := ""
+	for {
+		page, err := a.listModelsPage(ctx, afterID)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range page.Data {
+			models = append(models, Model{ID: m.ID, Object: "model", Created: m.CreatedAt.Unix(), OwnedBy: "anthropic"})
+		}
+		if !page.HasMore {
+			return models, nil
+		}
+		if page.LastID == "" {
+			return nil, fmt.Errorf("model list page has more but no last_id")
+		}
+		afterID = page.LastID
+	}
+}
+
+func (a *Anthropic) listModelsPage(ctx context.Context, afterID string) (*anthropicModelsPage, error) {
+	query := url.Values{"limit": {"1000"}}
+	if afterID != "" {
+		query.Set("after_id", afterID)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", a.baseURL+"/v1/models?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("x-api-key", a.apiKey)
+	httpReq.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := a.client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		respBody, _ := io.ReadAll(resp.Body)
+		return nil, a.parseError(resp.StatusCode, respBody)
+	}
+
+	var page anthropicModelsPage
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return nil, fmt.Errorf("failed to decode model list: %w", err)
+	}
+	return &page, nil
 }
 
 func (a *Anthropic) translateRequest(req *ChatCompletionRequest) *anthropicRequest {

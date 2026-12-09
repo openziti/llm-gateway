@@ -191,10 +191,13 @@ func newCountingBackend(t *testing.T, models ...string) *countingBackend {
 	return b
 }
 
-// failingProvider fails the test if a completion reaches it.
+// failingProvider fails the test if a completion reaches it. its list is
+// models, or listErr when set, and it counts how often it is asked.
 type failingProvider struct {
-	t      *testing.T
-	models []providers.Model
+	t       *testing.T
+	models  []providers.Model
+	listErr error
+	lists   atomic.Int64
 }
 
 func (p *failingProvider) ChatCompletion(context.Context, *providers.ChatCompletionRequest) (*providers.ChatCompletionResponse, error) {
@@ -208,6 +211,10 @@ func (p *failingProvider) ChatCompletionStream(context.Context, *providers.ChatC
 }
 
 func (p *failingProvider) ListModels(context.Context) ([]providers.Model, error) {
+	p.lists.Add(1)
+	if p.listErr != nil {
+		return nil, p.listErr
+	}
 	return p.models, nil
 }
 
@@ -218,7 +225,13 @@ func catalogGateway(t *testing.T, hosted map[providers.ProviderType]providers.Pr
 	if hosted == nil {
 		hosted = map[providers.ProviderType]providers.Provider{}
 	}
-	return &Gateway{cfg: &Config{}, providers: hosted, catalog: catalog, router: providers.NewRouter(catalog, hosted)}
+	lists := providers.NewModelLists(hosted)
+	t.Cleanup(func() {
+		for _, l := range lists {
+			l.Close()
+		}
+	})
+	return &Gateway{cfg: &Config{}, providers: hosted, hostedLists: lists, catalog: catalog, router: providers.NewRouter(catalog, lists)}
 }
 
 func postCompletion(t *testing.T, g *Gateway, model string, stream bool) *httptest.ResponseRecorder {

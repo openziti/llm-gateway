@@ -24,6 +24,7 @@ type Gateway struct {
 	cfg              *Config
 	providers        map[providers.ProviderType]providers.Provider
 	router           *providers.Router
+	hostedLists      []*providers.ModelList
 	semanticRouter   *routing.SemanticRouter
 	keyStore         *keys.Store
 	share            *Share
@@ -83,7 +84,11 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		return nil, err
 	}
 
-	g.router = providers.NewRouter(g.catalog, g.providers)
+	// each hosted provider is sent only the models its list holds, so the lists
+	// are fetched before any listener opens; one that cannot be had is logged
+	// and retried, and the names it would decide are refused until it is.
+	g.hostedLists = providers.NewModelLists(g.providers)
+	g.router = providers.NewRouter(g.catalog, g.hostedLists)
 
 	if cfg.Metrics != nil && cfg.Metrics.Enabled {
 		m, handler, err := initMetrics()
@@ -481,6 +486,9 @@ func (g *Gateway) cleanup() {
 		if c, ok := p.(io.Closer); ok {
 			c.Close()
 		}
+	}
+	for _, l := range g.hostedLists {
+		l.Close()
 	}
 	if g.catalog != nil {
 		g.catalog.Close()

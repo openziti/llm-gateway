@@ -2,9 +2,8 @@ package providers
 
 import (
 	"context"
+	"fmt"
 	"strings"
-
-	"github.com/michaelquigley/df/dl"
 )
 
 // ProviderType identifies a provider backend.
@@ -17,27 +16,17 @@ const (
 )
 
 // Router decides where a model lives: the local catalog first, then a hosted
-// provider, and otherwise the hub refuses the request itself.
+// provider whose list holds it, and otherwise the hub refuses the request
+// itself. a name's prefix decides nothing.
 type Router struct {
-	catalog *Catalog // nil without a local provider
-	hosted  []hostedRoute
-}
-
-type hostedRoute struct {
-	typ      ProviderType
-	provider Provider
+	catalog *Catalog     // nil without a local provider
+	hosted  []*ModelList // openai, then anthropic, as configured
 }
 
 // NewRouter creates a Router over the catalog (nil when no local provider is
-// configured) and the configured hosted providers.
-func NewRouter(catalog *Catalog, hosted map[ProviderType]Provider) *Router {
-	r := &Router{catalog: catalog}
-	for _, pt := range []ProviderType{ProviderOpenAI, ProviderAnthropic} {
-		if p, ok := hosted[pt]; ok {
-			r.hosted = append(r.hosted, hostedRoute{typ: pt, provider: p})
-		}
-	}
-	return r
+// configured) and the configured hosted providers' lists.
+func NewRouter(catalog *Catalog, hosted []*ModelList) *Router {
+	return &Router{catalog: catalog, hosted: hosted}
 }
 
 // Route is one request's destination: a local model's pool, or a hosted
@@ -66,13 +55,15 @@ func (r *Route) ChatCompletionStream(ctx context.Context, req *ChatCompletionReq
 
 // Refusal is the hub's own answer for a model it will not dispatch.
 type Refusal struct {
-	Reason string // "not_found", or "not_configured" for a hosted prefix with no provider
+	Reason string // "not_found" or "list_unavailable"
 	Err    *APIError
 }
 
 // Route decides where model goes. the catalog holding it sends it to that
-// model's pool. a name carrying a hosted provider's prefix goes to that
-// provider. anything else is refused with a 404 and touches no endpoint.
+// model's pool. otherwise the first hosted provider whose list holds it gets
+// it. otherwise, while any configured hosted list cannot be had, the hub cannot
+// tell whether that provider serves the name and refuses with a 503 rather than
+// guess; and when every list is held, the name is nobody's and is a 404.
 func (r *Router) Route(model string) (*Route, *Refusal) {
 	if r.catalog != nil {
 		if p := r.catalog.pool(model); p != nil {
@@ -80,35 +71,34 @@ func (r *Router) Route(model string) (*Route, *Refusal) {
 		}
 	}
 
-	if pt, ok := hostedPrefix(model); ok {
-		for _, h := range r.hosted {
-			if h.typ == pt {
-				return &Route{Type: pt, provider: h.provider}, nil
-			}
+	var unavailable []string
+	for _, l := range r.hosted {
+		held, known := l.Holds(model)
+		if held {
+			return &Route{Type: l.provider, provider: l.source}, nil
 		}
-		return nil, &Refusal{Reason: "not_configured", Err: ErrProviderNotConfigured(string(pt))}
+		if !known {
+			unavailable = append(unavailable, string(l.provider))
+		}
+	}
+	if len(unavailable) > 0 {
+		return nil, &Refusal{Reason: "list_unavailable", Err: errListUnavailable(model, unavailable)}
 	}
 
 	return nil, &Refusal{Reason: "not_found", Err: ErrModelNotFound(model)}
 }
 
-// hostedPrefix maps a model name to the hosted provider its prefix names.
-func hostedPrefix(model string) (ProviderType, bool) {
-	lower := strings.ToLower(model)
-	if strings.HasPrefix(lower, "gpt-") ||
-		strings.HasPrefix(lower, "o1-") ||
-		strings.HasPrefix(lower, "o3-") {
-		return ProviderOpenAI, true
-	}
-	if strings.HasPrefix(lower, "claude-") {
-		return ProviderAnthropic, true
-	}
-	return "", false
+func errListUnavailable(model string, providers []string) *APIError {
+	return NewAPIError(
+		fmt.Sprintf("model '%s' cannot be routed: the model list for '%s' is unavailable", model, strings.Join(providers, "', '")),
+		ErrorTypeServiceUnavailable,
+	)
 }
 
 // Models lists every model the catalog holds, servable or not, then each
-// hosted provider's list. a local model shadows a hosted one of the same name.
-func (r *Router) Models(ctx context.Context) []Model {
+// held hosted list in order. a model already listed shadows a later one of
+// the same name, so a local model shadows a hosted one. nothing is fetched.
+func (r *Router) Models() []Model {
 	var models []Model
 	seen := make(map[string]bool)
 	add := func(list []Model) {
@@ -122,13 +112,8 @@ func (r *Router) Models(ctx context.Context) []Model {
 	if r.catalog != nil {
 		add(r.catalog.Models())
 	}
-	for _, h := range r.hosted {
-		list, err := h.provider.ListModels(ctx)
-		if err != nil {
-			dl.Errorf("error listing models from %s: %v", h.typ, err)
-			continue
-		}
-		add(list)
+	for _, l := range r.hosted {
+		add(l.Models())
 	}
 	return models
 }

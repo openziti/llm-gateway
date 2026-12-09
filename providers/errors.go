@@ -65,11 +65,6 @@ func ErrModelNotFound(model string) *APIError {
 	return NewAPIError(fmt.Sprintf("model '%s' not found", model), ErrorTypeNotFound)
 }
 
-// ErrProviderNotConfigured creates a provider not configured error.
-func ErrProviderNotConfigured(provider string) *APIError {
-	return NewAPIError(fmt.Sprintf("provider '%s' is not configured", provider), ErrorTypeInvalidRequest)
-}
-
 // ErrProviderError creates a provider-specific error.
 func ErrProviderError(message string) *APIError {
 	return NewAPIError(message, ErrorTypeServer)

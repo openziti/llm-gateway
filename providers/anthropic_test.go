@@ -877,3 +877,55 @@ func TestAnthropicStreamFragmentWireShape(t *testing.T) {
 		t.Errorf("fragment tool_call leaked empty fields: %s", s)
 	}
 }
+
+func TestAnthropicListModelsPages(t *testing.T) {
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" || r.Method != http.MethodGet {
+			t.Errorf("request %s %s, want GET /v1/models", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("x-api-key") != "test-key" || r.Header.Get("anthropic-version") != "2023-06-01" {
+			t.Errorf("headers = %v, want the provider's key and version", r.Header)
+		}
+		queries = append(queries, r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("after_id") {
+		case "":
+			io.WriteString(w, `{"data":[
+				{"type":"model","id":"claude-a","display_name":"A","created_at":"2026-01-02T00:00:00Z"},
+				{"type":"model","id":"claude-b","display_name":"B","created_at":"2026-01-01T00:00:00Z"}
+			],"has_more":true,"first_id":"claude-a","last_id":"claude-b"}`)
+		case "claude-b":
+			io.WriteString(w, `{"data":[
+				{"type":"model","id":"claude-c","display_name":"C","created_at":"2025-12-31T00:00:00Z"}
+			],"has_more":false,"first_id":"claude-c","last_id":"claude-c"}`)
+		default:
+			t.Errorf("unexpected after_id %q", r.URL.Query().Get("after_id"))
+		}
+	}))
+	defer server.Close()
+
+	models, err := NewAnthropic("test-key", server.URL).ListModels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Model{
+		{ID: "claude-a", Object: "model", Created: 1767312000, OwnedBy: "anthropic"},
+		{ID: "claude-b", Object: "model", Created: 1767225600, OwnedBy: "anthropic"},
+		{ID: "claude-c", Object: "model", Created: 1767139200, OwnedBy: "anthropic"},
+	}
+	if !reflect.DeepEqual(models, want) {
+		t.Errorf("models = %+v, want %+v", models, want)
+	}
+	if len(queries) != 2 || queries[0] != "limit=1000" || queries[1] != "after_id=claude-b&limit=1000" {
+		t.Errorf("queries = %v, want limit=1000 and then after_id from the first page's last_id", queries)
+	}
+}
+
+func TestAnthropicListModelsWithoutListEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	if models, err := NewAnthropic("test-key", server.URL).ListModels(context.Background()); err == nil {
+		t.Errorf("models = %v, want an error from a base_url with no list endpoint", models)
+	}
+}

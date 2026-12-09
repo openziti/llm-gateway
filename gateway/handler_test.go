@@ -361,7 +361,7 @@ func gatewayForUpstream(t *testing.T, upstreamURL string, authenticated bool) *G
 	}, time.Hour, 5*time.Second)
 	t.Cleanup(func() { catalog.Close() })
 	pmap := map[providers.ProviderType]providers.Provider{}
-	g := &Gateway{cfg: &Config{}, providers: pmap, catalog: catalog, router: providers.NewRouter(catalog, pmap)}
+	g := &Gateway{cfg: &Config{}, providers: pmap, catalog: catalog, router: providers.NewRouter(catalog, nil)}
 	if authenticated {
 		g.keyStore = mustKeyStore(t, []keys.EntryConfig{{Name: "agent", Key: "sk-gw-test"}})
 		t.Cleanup(func() { g.keyStore.Close() })

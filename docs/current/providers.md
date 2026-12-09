@@ -20,15 +20,20 @@ Requests and responses follow the [OpenAI API format](https://platform.openai.co
 The gateway decides where a model lives, in a fixed order, after semantic routing and capability aliases have resolved the model and after the key's permission check:
 
 1. If a local endpoint serves the model -- the [catalog](multi-endpoint.md) holds it -- the request goes to that model's pool of local endpoints.
-2. Otherwise, a name with a hosted provider's prefix goes to that provider:
+2. Otherwise, if a configured hosted provider's model list holds it, the request goes to that provider. OpenAI's list is consulted before Anthropic's.
+3. Otherwise the gateway refuses the request itself.
 
-   | Prefix | Provider | |---|---| | `gpt-*`, `o1-*`, `o3-*` | OpenAI | | `claude-*` | Anthropic |
+**A locally served model wins, whatever it is called.** A local `gpt-oss:20b` is served by the local endpoint that has it, whether or not OpenAI is configured.
 
-   Prefix matching is case-insensitive. 3. Otherwise the gateway refuses the request itself.
+**A hosted provider is sent only the models it lists.** The name's prefix decides nothing: `gpt-oss:20b` is not on OpenAI's list, so it is never sent to OpenAI, even while the catalog doesn't hold it -- after a restart with its host down, or in the moments before a probe notices a model that was just loaded. A name with no familiar prefix goes to a hosted provider if that provider lists it. Catalog ids and listed ids both match exactly, so `GPT-4` is not `gpt-4`.
 
-**A locally served model wins, whatever it is called.** A local `gpt-oss:20b` is served by the local endpoint that has it, whether or not OpenAI is configured. Catalog ids match exactly.
+The gateway keeps each hosted provider's list and does not ask on every request. Each list is fetched when the gateway starts, before it begins listening, and then refreshed every 10 minutes; a failed refresh keeps the last list. A list that could not be fetched at startup is retried every 30 seconds until it is had. Both providers' lists come from their own `GET /v1/models`, so a model the provider adds is routable after the next refresh.
 
-**A name nobody serves is refused at the gateway, and no backend is touched.** A request for a model no local endpoint serves and no hosted prefix claims gets a `404`:
+### Refusals
+
+There are three, all OpenAI-shaped and all answered by the gateway itself. The first two touch no backend. None of them writes a usage record.
+
+**A name nobody serves** -- the catalog doesn't hold it and no hosted list does -- is a `404`:
 
 ```json
 {"error": {"message": "model 'qwen3.8-27' not found", "type": "not_found_error"}}
@@ -36,13 +41,19 @@ The gateway decides where a model lives, in a fixed order, after semantic routin
 
 A backend that answers to model names it doesn't list -- a server that ignores the `model` field is the common case -- needs a [`models` declaration](multi-endpoint.md#which-models-an-endpoint-serves) for the names it should receive.
 
-A model the catalog holds whose endpoints all fail to answer gets a `503 service_unavailable` from the gateway; see [failover](multi-endpoint.md#failover). If the provider a prefix names isn't configured, the gateway returns an error:
+**A name the gateway can't place while a hosted list is unavailable** is a `503`. The gateway can't tell whether that provider serves the name, and won't guess:
 
 ```json
-{"error": {"message": "provider 'openai' is not configured", "type": "invalid_request_error"}}
+{"error": {"message": "model 'gpt-oss:20b' cannot be routed: the model list for 'openai' is unavailable", "type": "service_unavailable"}}
 ```
 
-None of these refusals writes a usage record.
+A model the catalog holds, and a model another provider's held list holds, still route normally while one list is unavailable.
+
+**A model the catalog holds whose endpoints all fail to answer** is a `503 service_unavailable` naming the model and no endpoint; see [failover](multi-endpoint.md#failover). Nothing crosses from local to hosted on failure, even when a hosted provider lists the same name.
+
+### A local model with a hosted model's exact name
+
+One case is left to the operator. A local model served under the exact name of a model a hosted provider lists -- a local `gpt-4o`, say -- **must be declared** with [`models`](multi-endpoint.md#which-models-an-endpoint-serves) on its endpoint. A discovered model is held only in memory: after a restart with its host down, the catalog doesn't hold the name, the hosted list does, and the request goes to the hosted provider. Only a declaration says which was meant. The gateway does not enforce this.
 
 ## OpenAI Provider
 
@@ -50,7 +61,7 @@ The OpenAI provider is a direct pass-through. Requests are forwarded to `POST {b
 
 This means any OpenAI-compatible API can be used as the OpenAI provider by setting `base_url` -- for example, Azure OpenAI or a local vLLM server.
 
-Model listing calls `GET {base_url}/v1/models`.
+Its model list comes from `GET {base_url}/v1/models`, fetched at startup and kept as described under [Model Routing](#model-routing).
 
 ## Anthropic Provider
 
@@ -103,7 +114,9 @@ Anthropic uses a different streaming event format than OpenAI. The gateway trans
 
 ### Model Listing
 
-Anthropic does not have a public models listing endpoint. The provider returns a static list of current and legacy Claude models.
+The provider fetches Anthropic's list from `GET {base_url}/v1/models` with the same `x-api-key` and `anthropic-version` headers, requesting `limit=1000` and following `has_more` with `after_id` until the last page. Anthropic lists active and deprecated models and leaves out retired ones. Each model is listed with its `id`, its `created_at` as `created`, and `owned_by: anthropic`.
+
+A Claude model newer than the gateway routes as soon as Anthropic lists it. An Anthropic `base_url` pointing at something with no `/v1/models` gives the gateway no Anthropic list at all, so every name it can't place otherwise is refused with the list-unavailable `503`.
 
 ### Error Translation
 
@@ -162,12 +175,12 @@ Error types and their HTTP status codes:
 
 | Error type | HTTP status | Typical cause |
 |---|---|---|
-| `invalid_request_error` | 400 | malformed request, missing model, provider not configured |
+| `invalid_request_error` | 400 | malformed request, missing model |
 | `authentication_error` | 401 | invalid API key |
 | `permission_error` | 403 | insufficient permissions |
 | `not_found_error` | 404 | model not found |
 | `rate_limit_error` | 429 | upstream rate limit hit |
 | `server_error` | 500 | provider returned an unexpected error |
-| `service_unavailable` | 503 | provider is down |
+| `service_unavailable` | 503 | no endpoint serving a local model could be reached, or a hosted provider's model list is unavailable |
 
 The gateway first tries to parse the upstream error response into this format. If that fails, it falls back to a generic error based on the HTTP status code.

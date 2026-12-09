@@ -104,15 +104,15 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 llm-gateway run config.yaml
 ```
 
-The gateway routes a model to the local backend that serves it, and otherwise by model name prefix:
+The gateway routes a model to the local backend that serves it, and otherwise to the hosted provider whose model list holds it:
 
 | Model | Provider |
 |---|---|
 | served by a local endpoint | Local (configured as `local`) |
-| `gpt-*`, `o1-*`, `o3-*` | OpenAI |
-| `claude-*` | Anthropic |
+| on OpenAI's list | OpenAI |
+| on Anthropic's list | Anthropic |
 
-A name that matches none of these is refused with a `404`. See [providers.md](providers.md#model-routing).
+The name's prefix decides nothing, and a name on none of these is refused with a `404`. Each hosted list is fetched from the provider when the gateway starts. See [providers.md](providers.md#model-routing).
 
 All three providers speak the same OpenAI-compatible format -- the Anthropic translation is handled transparently. A client can switch between `gpt-4`, `claude-sonnet-4-20250514`, and `llama3` just by changing the `model` field.
 
