@@ -41,6 +41,10 @@ func (s *configSource) Load(_ context.Context) (LoadResult, error) {
 				return LoadResult{}, fmt.Errorf("api_keys.keys[%d].allowed_routes[%d] must not be empty", i, j)
 			}
 		}
+		level, err := ParseLevel(entry.Level)
+		if err != nil {
+			return LoadResult{}, fmt.Errorf("api_keys.keys[%d].level: %w", i, err)
+		}
 
 		record := &Record{
 			Name:          entry.Name,
@@ -48,6 +52,7 @@ func (s *configSource) Load(_ context.Context) (LoadResult, error) {
 			AllowedModels: append([]string(nil), entry.AllowedModels...),
 			AllowedRoutes: append([]string(nil), entry.AllowedRoutes...),
 			Source:        configSourceName,
+			Level:         level,
 		}
 		if existing, duplicate := byDigest[digest]; duplicate {
 			return LoadResult{}, fmt.Errorf("api_keys entries '%s' and '%s' share the same key value", existing.Name, record.Name)

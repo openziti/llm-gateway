@@ -93,6 +93,22 @@ func (l *ModelList) Models() []Model {
 	return out
 }
 
+// ListState is a hosted list as it stands: whether it has been had, when it
+// was last fetched, and how many models it holds.
+type ListState struct {
+	Provider  ProviderType
+	Available bool
+	FetchedAt time.Time // zero until the first fetch succeeds
+	Models    int
+}
+
+// State returns the list's current state.
+func (l *ModelList) State() ListState {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return ListState{Provider: l.provider, Available: l.byID != nil, FetchedAt: l.fetchedAt, Models: len(l.models)}
+}
+
 func (l *ModelList) known() bool {
 	l.mu.RLock()
 	defer l.mu.RUnlock()

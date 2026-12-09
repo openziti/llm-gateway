@@ -22,6 +22,7 @@ func (g *Gateway) newHandler() http.Handler {
 	mux.HandleFunc("GET /v1/models", g.handleModels)
 	mux.HandleFunc("POST /v1/chat/completions", g.handleChatCompletions)
 	mux.HandleFunc("GET /health", g.handleHealth)
+	statusPaths := g.registerStatusRoutes(mux)
 	if g.metricsHandler != nil {
 		mux.Handle("GET /metrics", g.metricsHandler)
 		mux.HandleFunc("/metrics", providers.HandleMethodNotAllowed)
@@ -30,7 +31,7 @@ func (g *Gateway) newHandler() http.Handler {
 	// the mux's built-in 404/405 responses are plain text; every client-visible
 	// error stays OpenAI-shaped instead.
 	mux.HandleFunc("/", providers.HandleNotFound)
-	for _, path := range []string{"/v1/models", "/v1/chat/completions", "/health"} {
+	for _, path := range append([]string{"/v1/models", "/v1/chat/completions", "/health"}, statusPaths...) {
 		mux.HandleFunc(path, providers.HandleMethodNotAllowed)
 	}
 

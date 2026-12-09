@@ -80,6 +80,7 @@ type EntryConfig struct {
 	Key           string         `dd:"key,+required,+secret"`
 	AllowedModels []string       `dd:"allowed_models"`
 	AllowedRoutes []string       `dd:"allowed_routes"`
+	Level         string         `dd:"level"` // config only: source records cannot carry one
 	Extra         map[string]any `dd:",+extra"`
 }
 

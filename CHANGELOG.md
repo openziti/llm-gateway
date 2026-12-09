@@ -12,6 +12,8 @@ FEATURE: A local endpoint can declare the models it serves with `models`, replac
 
 FEATURE: Usage records and metrics now say which local endpoint served a request, after any failover, and a streamed request's time to first token and decode rate in tokens per second. Each is left out, never written as zero, when it wasn't measured. Two histograms carry the timings, `llm_gateway.request.ttft` and `llm_gateway.request.tokens_per_second`. See [docs/current/metrics.md](docs/current/metrics.md#timing).
 
+FEATURE: The gateway reports its own state under `/gateway/v1`: a snapshot of every local endpoint's health, models, and last probe, each model's pool, and the hosted lists; an hour's history per endpoint and per model with refusals and health changes; and a feed of recent requests that a reader can poll from a position. A key's new `level` decides what it may read: `read-only` sees the snapshot and history, `root` the request feed as well, and a key without one stays inference-only. Levels come only from the gateway's own config, never from a key source. See [docs/current/status.md](docs/current/status.md) and [docs/current/api-keys.md](docs/current/api-keys.md#levels).
+
 FIX: A local model is no longer sent to a hosted provider because of its name's prefix, even while the gateway doesn't know it is local -- after a restart with its host down, say. `gpt-oss:20b` is not on OpenAI's list, so it is refused at the gateway rather than sent out of the lab. A local model served under the exact name of a model a hosted provider lists must be declared with `models` to stay local in that case.
 
 CHANGE: A locally served model wins whatever it is called: a local `gpt-oss:20b` is served locally, not sent to OpenAI because of its prefix.

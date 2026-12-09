@@ -387,7 +387,7 @@ func gatewayMetricReader(t *testing.T, g *Gateway) *sdkmetric.ManualReader {
 	reader := sdkmetric.NewManualReader()
 	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	var err error
-	g.meters, err = newMeters(provider.Meter(meterName), g.endpointHealth)
+	g.meters, err = newMeters(provider.Meter(meterName), g.endpointStates)
 	if err != nil {
 		t.Fatal(err)
 	}

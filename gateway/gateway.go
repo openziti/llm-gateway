@@ -39,6 +39,7 @@ type Gateway struct {
 	metricsHandler   http.Handler
 	now              func() time.Time // the handler's clock; nil is time.Now
 	inFlight         atomic.Int64     // completions in the handler, for the snapshot
+	startedAt        time.Time        // on the handler's clock, for the snapshot's uptime
 	window           *window
 	feed             *requestFeed
 }
@@ -51,12 +52,13 @@ func (g *Gateway) clock() time.Time {
 	return time.Now()
 }
 
-// endpointHealth reads every local endpoint's health for the health gauge.
-func (g *Gateway) endpointHealth() []providers.EndpointHealth {
+// endpointStates reads every local endpoint's state, for the health gauge and
+// the snapshot.
+func (g *Gateway) endpointStates() []providers.EndpointState {
 	if g.catalog == nil {
 		return nil
 	}
-	return g.catalog.Health()
+	return g.catalog.Endpoints()
 }
 
 func New(cfg *Config) (_ *Gateway, err error) {
@@ -68,6 +70,7 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		feed:         newRequestFeed(),
 	}
 	g.window = newWindow(g.clock)
+	g.startedAt = g.clock()
 	defer func() {
 		if err != nil {
 			g.cleanup()
@@ -115,7 +118,7 @@ func New(cfg *Config) (_ *Gateway, err error) {
 	g.router = providers.NewRouter(g.catalog, g.hostedLists)
 
 	if cfg.Metrics != nil && cfg.Metrics.Enabled {
-		m, handler, err := initMetrics(g.endpointHealth)
+		m, handler, err := initMetrics(g.endpointStates)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize metrics: %w", err)
 		}

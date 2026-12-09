@@ -8,7 +8,7 @@ Clients send the key in the standard header:
 Authorization: Bearer sk-gw-example
 ```
 
-Existing OpenAI-compatible clients work without protocol changes. When `api_keys` is omitted or `enabled: false`, authentication is disabled and the gateway remains open.
+Existing OpenAI-compatible clients work without protocol changes. When `api_keys` is omitted or `enabled: false`, authentication is disabled and the gateway remains open. `enabled: false` is an explicit off for the whole block: its inline keys are inert, their levels and restrictions are ignored, and every caller reads the [status surface](status.md) at `read-only`.
 
 ## Inline Configuration
 
@@ -60,6 +60,37 @@ Permission is checked after semantic routing and aliases resolve to a concrete m
 
 `allowed_routes` contains exact semantic-route names, not patterns. An absent or empty list permits every route. When semantic routing selects a route outside the list, the gateway returns 403 rather than silently choosing a fallback. Explicit-model requests have no semantic route, so route restrictions do not reject them; the concrete-model check still applies.
 
+## Levels
+
+A key carries a level, and the level decides what it may read on the [status surface](status.md). It governs nothing else: `allowed_models` and `allowed_routes` go on governing inference exactly as above, whatever a key's level.
+
+| Level | May use |
+|---|---|
+| `consumer` | inference only. The default, and what every key without a level is. |
+| `read-only` | inference, plus the status snapshot and window. |
+| `root` | inference, the snapshot and window, plus the request feed, which names keys. |
+
+A `read-only` key never sees a key name or a per-key number, so someone sharing the gateway's capacity can find out whether a host is up without learning who else is using it.
+
+```yaml
+api_keys:
+  enabled: true
+  keys:
+    - name: michael
+      key: "${OWNER_KEY}"
+      level: root
+    - name: guest
+      key: "${GUEST_KEY}"
+      level: read-only
+      allowed_models: ["qwen3.8-27b"]
+```
+
+**Levels come only from the gateway's own config.** An inline key may carry `level`; a record from a [file or HTTP key source](key-sources.md) cannot, and a source document whose record has a `level` field is refused whole, as any unknown field is. Every source record is therefore a `consumer`. This keeps a remote key source from minting an owner, and leaves the published key-source contract unchanged. An unknown level in config fails startup.
+
+The cost is that adding, removing, or changing a key above `consumer` means editing the config and restarting the gateway, which also empties the status window and request feed, both held in memory. Elevated keys that reload with the sources are not built.
+
+With `api_keys` disabled the gateway is open and every caller reads the status surface at `read-only`. The request feed needs keys enabled and a `root` key.
+
 ## Expiry and Revocation
 
 File and HTTP source records may carry `expires_at`. A key is expired at the timestamp's exact boundary and returns the same 401 response as an unknown key. Expiry is checked during lookup, so it does not wait for the next source refresh. Inline keys do not yet expose `expires_at`.
@@ -82,7 +113,9 @@ flowchart TD
     restrictions -- yes --> handlers
 ```
 
-`/health` and `/metrics` remain unauthenticated.
+`/health` and `/metrics` remain unauthenticated. The status routes under `/gateway/v1` are authenticated like `/v1`, and each then checks the key's [level](#levels).
+
+`/metrics` staying open is an accepted gap. It is off unless `metrics.enabled` is set, but with the exporter on, anyone who can reach the gateway can read its per-key counters, a guest included. It is not closed by a level because the levels are a ladder, and a scraper wants per-key numbers without the root level's other reach, which the ladder doesn't express. Expose `/metrics` only where its readers may see key names.
 
 ## Error Responses
 
@@ -94,6 +127,7 @@ Errors use the OpenAI-compatible envelope:
 | Unknown or expired key | 401 | `authentication_error` |
 | Model not allowed | 403 | `permission_error` |
 | Route not allowed | 403 | `permission_error` |
+| Level does not permit a status route | 403 | `permission_error` |
 
 The unknown and expired cases are intentionally indistinguishable to clients.
 

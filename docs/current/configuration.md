@@ -80,7 +80,7 @@ routing:                  # optional: semantic routing
 
 api_keys:                 # optional: virtual-key authentication and reloadable sources
   enabled: false
-  keys: []                # boot-resident inline keys
+  keys: []                # boot-resident inline keys; each may carry a level
   sources: []             # file and HTTP key sources
   reload:
     max_staleness: 0      # unbounded by default
@@ -88,7 +88,9 @@ api_keys:                 # optional: virtual-key authentication and reloadable 
 
 The gateway serves over every enabled transport at once. The local TCP `listen` is **opt-in or fallback**: it starts when `listen` is explicitly set, or as the fallback when no overlay serves (neither `zrok.share.enabled` nor `agora.serve.enabled`). Omit `listen` with an overlay serve enabled to stay private-only -- no plaintext local port is opened.
 
-See [Virtual API Keys](api-keys.md) for authentication and restrictions, and [Key Sources](key-sources.md) for the complete source, record, refresh, and staleness contract.
+An inline key's `level` is `consumer` (the default), `read-only`, or `root`, and decides what it may read on the [status surface](status.md); any other value fails startup. Only inline keys carry a level. With `api_keys.enabled: false` the block is inert: levels and restrictions on its keys are ignored, and every caller reads at `read-only`. See [Virtual API Keys](api-keys.md#levels).
+
+See [Virtual API Keys](api-keys.md) for authentication, restrictions, and levels, and [Key Sources](key-sources.md) for the complete source, record, refresh, and staleness contract.
 
 ## Provider Configuration
 

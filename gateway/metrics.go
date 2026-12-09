@@ -33,7 +33,7 @@ type meters struct {
 // initMetrics sets up the OTel meter provider with Prometheus exporter
 // and creates all metric instruments. health is read by the endpoint health
 // gauge at each collection.
-func initMetrics(health func() []providers.EndpointHealth) (*meters, http.Handler, error) {
+func initMetrics(health func() []providers.EndpointState) (*meters, http.Handler, error) {
 	exporter, err := prometheus.New()
 	if err != nil {
 		return nil, nil, err
@@ -49,7 +49,7 @@ func initMetrics(health func() []providers.EndpointHealth) (*meters, http.Handle
 	return m, promhttp.Handler(), nil
 }
 
-func newMeters(meter metric.Meter, health func() []providers.EndpointHealth) (*meters, error) {
+func newMeters(meter metric.Meter, health func() []providers.EndpointState) (*meters, error) {
 	m := &meters{}
 	var err error
 

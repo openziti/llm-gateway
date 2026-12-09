@@ -17,6 +17,7 @@ type Record struct {
 	AllowedRoutes []string
 	ExpiresAt     *time.Time
 	Source        string
+	Level         Level // set only from the gateway's own config; consumer otherwise
 }
 
 // AllowsModel reports whether the record permits a model. an empty restriction

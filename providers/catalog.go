@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,19 +129,61 @@ func (c *Catalog) Models() []Model {
 	return out
 }
 
-// EndpointHealth is one endpoint's name and current health.
-type EndpointHealth struct {
-	Name    string
-	Healthy bool
+// EndpointState is one endpoint as it stands: its health, its last probe, what
+// it serves and where that came from, and any declaration mismatch.
+type EndpointState struct {
+	Name      string
+	Healthy   bool
+	ProbedAt  time.Time // zero before the first probe
+	ProbeTook time.Duration
+	Declared  bool     // models come from a declaration, not the listing
+	Models    []string // the declaration, or the last listing
+	Mismatch  *Mismatch
 }
 
-// Health returns every endpoint's current health, in config order.
-func (c *Catalog) Health() []EndpointHealth {
-	health := make([]EndpointHealth, 0, len(c.endpoints))
+// Endpoints returns every endpoint's current state, in config order.
+func (c *Catalog) Endpoints() []EndpointState {
+	states := make([]EndpointState, 0, len(c.endpoints))
 	for _, ep := range c.endpoints {
-		health = append(health, EndpointHealth{Name: ep.name, Healthy: ep.isHealthy()})
+		models := slices.Clone(ep.modelIDs())
+		ep.mu.RLock()
+		state := EndpointState{
+			Name:      ep.name,
+			Healthy:   ep.healthy,
+			ProbedAt:  ep.probedAt,
+			ProbeTook: ep.probeTook,
+			Declared:  ep.declared != nil,
+			Models:    models,
+			Mismatch:  ep.mismatch,
+		}
+		ep.mu.RUnlock()
+		states = append(states, state)
 	}
-	return health
+	return states
+}
+
+// PoolState is one model the catalog holds: the endpoints serving it, in
+// config order, and whether any of them is healthy.
+type PoolState struct {
+	Model    string
+	Members  []string
+	Servable bool
+}
+
+// Pools returns every model the catalog holds, servable or not, in listing
+// order.
+func (c *Catalog) Pools() []PoolState {
+	idx := c.index.Load()
+	states := make([]PoolState, 0, len(idx.models))
+	for _, m := range idx.models {
+		p := idx.pools[m.ID]
+		members := make([]string, 0, len(p.members))
+		for _, ep := range p.members {
+			members = append(members, ep.name)
+		}
+		states = append(states, PoolState{Model: m.ID, Members: members, Servable: p.servable()})
+	}
+	return states
 }
 
 // setHealthy records an endpoint's health. when it flips, the change is logged
