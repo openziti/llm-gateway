@@ -1,6 +1,6 @@
 # Local Inference at HQ: How It Might Be Deployed
 
-*A picture of the [local inference](roadmap/local-inference.md) example on the four hosts at HQ, drawn from the [hub](local-inference-hub.md), [harness](local-inference-harness.md), and [client](local-inference-client.md) specs. It is an aid for looking at the design, not a spec, and nothing here decides anything.*
+*A picture of the [local inference](roadmap/local-inference.md) example on the four hosts at HQ, drawn from the [hub](../current/status.md), [harness](local-inference-harness.md), and [client](local-inference-client.md) specs. It is an aid for looking at the design, not a spec, and nothing here decides anything.*
 
 Three things in it are assumptions:
 

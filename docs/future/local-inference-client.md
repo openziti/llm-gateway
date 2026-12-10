@@ -1,6 +1,6 @@
 # Local Inference: The Desktop Client
 
-*Third spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](local-inference-hub.md) and [the harness](local-inference-harness.md). Its work order will be `local-inference-client-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael in the design session, and none remains.*
+*Third spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](../current/status.md) and [the harness](local-inference-harness.md). Its work order will be `local-inference-client-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael in the design session, and none remains.*
 
 ## What This Is
 

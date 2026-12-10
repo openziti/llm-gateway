@@ -87,7 +87,7 @@ api_keys:
 
 **Levels come only from the gateway's own config.** An inline key may carry `level`; a record from a [file or HTTP key source](key-sources.md) cannot, and a source document whose record has a `level` field is refused whole, as any unknown field is. Every source record is therefore a `consumer`. This keeps a remote key source from minting an owner, and leaves the published key-source contract unchanged. An unknown level in config fails startup.
 
-The cost is that adding, removing, or changing a key above `consumer` means editing the config and restarting the gateway, which also empties the status window and request feed, both held in memory. Elevated keys that reload with the sources are not built.
+The cost is that adding, removing, or changing a key above `consumer` means editing the config and restarting the gateway, which also empties the status window and request feed, both held in memory. Elevated keys that reload with the sources are not built; that is an accepted residual of keeping levels out of source records.
 
 With `api_keys` disabled the gateway is open and every caller reads the status surface at `read-only`. The request feed needs keys enabled and a `root` key.
 

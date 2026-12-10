@@ -1,6 +1,6 @@
 # Local Inference: Harness and Control
 
-*Second spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](local-inference-hub.md). Its work order will be `local-inference-harness-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
+*Second spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](../current/status.md). Its work order will be `local-inference-harness-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
 
 ## What This Is
 
