@@ -51,6 +51,14 @@ curl http://localhost:8080/health
 # {"status":"ok"}
 ```
 
+See what the gateway knows about its backend -- whether it is healthy, which models it serves, and, once requests flow, how they are doing:
+
+```bash
+llm-gateway status
+```
+
+With [API keys](#4-securing-the-gateway-with-api-keys) enabled, `status` needs a key at `read-only` or above, passed with `--key` or `LLM_GATEWAY_KEY`. See [Status Surface](status.md#the-status-command).
+
 List available models (these come from your local backend):
 
 ```bash

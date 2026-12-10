@@ -18,7 +18,7 @@ Most LLM proxies solve API translation. This one also solves the network problem
 - **Semantic routing**: Optional three-layer cascade (heuristics, embeddings, LLM classifier) to automatically select the best model when `model` is omitted
 - **Anthropic translation**: Transparently converts OpenAI format to/from Anthropic's Messages API
 - **Streaming support**: Server-Sent Events (SSE) streaming for all providers
-- **Multi-endpoint load balancing**: Round-robin load distribution and automatic failover across multiple inference backends
+- **Multi-endpoint load balancing**: Each request goes only to the endpoints that serve its model, weighted among them, with automatic failover
 - **OpenTelemetry metrics**: Prometheus-exported metrics for requests, latency, tokens, and endpoint health
 - **zrok integration**: Expose the gateway via zrok private or public shares
 - **Zero-trust backends**: Connect to any provider via zrok shares (no exposed ports)
@@ -134,6 +134,10 @@ Returns `{"status":"ok"}` with HTTP 200. Use for liveness checks.
 
 Prometheus metrics endpoint (when `metrics.enabled: true`). Exposes request counts, duration histograms, token counters, routing decisions, provider errors, in-flight gauges, and endpoint health.
 
+### GET /gateway/v1/snapshot, /gateway/v1/window, /gateway/v1/requests
+
+The gateway's own state, beside the OpenAI-compatible routes and behind the same API keys: a snapshot of every local endpoint's health and models and each model's pool, an hour's history per endpoint and per model, and a feed of recent requests. A key's `level` decides what it may read: `read-only` for the snapshot and window, `root` for the request feed as well. See [docs/current/status.md](docs/current/status.md).
+
 ## Configuration
 
 ### Full Configuration Example
@@ -162,7 +166,7 @@ providers:
     base_url: "http://localhost:11434"
     zrok_share_token: ""     # optional: connect via zrok share
 
-    # or use multi-endpoint mode for round-robin + failover:
+    # or use multi-endpoint mode for per-model pools + failover:
     # endpoints:
     #   - name: gpu-box-1
     #     base_url: "http://10.0.0.1:11434"
@@ -374,6 +378,19 @@ Flags:
       --zrok-mode string   zrok share mode: public, private (overrides config)
 ```
 
+```
+llm-gateway status
+
+Flags:
+      --url string       gateway URL (default "http://localhost:8080")
+      --key string       API key (default $LLM_GATEWAY_KEY)
+      --ca-cert string   PEM file of the certificate authority to trust for an https gateway
+      --requests int     also show the last n requests (needs a root key)
+      --json             print the hub's responses as it sent them
+```
+
+`llm-gateway status` prints what a running gateway knows: endpoints and their health, models and their pools, the last fifteen minutes per model, and recent refusals. See [docs/current/status.md](docs/current/status.md#the-status-command).
+
 ## zrok Integration
 
 ### Exposing the Gateway
@@ -479,6 +496,7 @@ for chunk in stream:
 - [Key Sources](docs/current/key-sources.md) -- reloadable key records, YAML and HTTP contracts, staleness, and observability
 - [Multi-Endpoint Load Balancing](docs/current/multi-endpoint.md) -- weighted load balancing and failover
 - [Metrics](docs/current/metrics.md) -- Prometheus instruments and example queries
+- [Status Surface](docs/current/status.md) -- the gateway's own state under `/gateway/v1`, and `llm-gateway status`
 - [Streaming](docs/current/streaming.md) -- SSE streaming details
 - [zrok](docs/current/zrok.md) -- overlay networking for sharing and access
 - [Agora](docs/current/agora.md) -- Agora overlay networking for serving and dialing (peer transport to zrok)

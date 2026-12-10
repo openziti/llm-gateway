@@ -9,6 +9,7 @@ import (
 	"github.com/michaelquigley/df/dd"
 	"github.com/openziti/llm-gateway/agora"
 	"github.com/openziti/llm-gateway/keys"
+	"github.com/openziti/llm-gateway/providers"
 	"github.com/openziti/llm-gateway/routing"
 )
 
@@ -21,6 +22,15 @@ type Config struct {
 	Metrics   *MetricsConfig
 	APIKeys   *keys.Config
 	Tracing   *TracingConfig
+	TLS       *TLSConfig `dd:"tls"`
+}
+
+// TLSConfig serves the local listener over https. it does not apply to the
+// zrok and agora listeners, where the overlay encrypts and identifies both
+// ends.
+type TLSConfig struct {
+	Cert string
+	Key  string
 }
 
 type TracingConfig struct {
@@ -49,6 +59,7 @@ type OpenAIConfig struct {
 	BaseURL        string
 	ZrokShareToken string
 	AgoraTunnel    string
+	CACert         string `dd:"ca_cert"`
 }
 
 type AnthropicConfig struct {
@@ -56,12 +67,14 @@ type AnthropicConfig struct {
 	BaseURL        string
 	ZrokShareToken string
 	AgoraTunnel    string
+	CACert         string `dd:"ca_cert"`
 }
 
 type LocalConfig struct {
 	BaseURL        string
 	ZrokShareToken string
 	AgoraTunnel    string
+	CACert         string   `dd:"ca_cert"`
 	Models         []string // single form: declares the pool of one
 	Endpoints      []LocalEndpointConfig
 	HealthCheck    *HealthCheckConfig
@@ -72,6 +85,7 @@ type LocalEndpointConfig struct {
 	BaseURL        string
 	ZrokShareToken string
 	AgoraTunnel    string
+	CACert         string `dd:"ca_cert"`
 	Weight         int
 	Models         []string // nil: discovered; non-nil: declared
 }
@@ -133,6 +147,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.validateProviders(); err != nil {
+		return nil, err
+	}
+	if err := cfg.validateTLS(); err != nil {
 		return nil, err
 	}
 	return cfg, nil
@@ -215,7 +232,7 @@ func (c *Config) validateProviders() error {
 	if c.Providers == nil {
 		return nil
 	}
-	check := func(name, apiKey, zrokToken, agoraTunnel string) error {
+	check := func(name, apiKey, zrokToken, agoraTunnel, caCert string) error {
 		if apiKey != "" {
 			return nil
 		}
@@ -225,15 +242,24 @@ func (c *Config) validateProviders() error {
 		if zrokToken != "" {
 			return fmt.Errorf("providers.%s.zrok_share_token is set but providers.%s.api_key is empty", name, name)
 		}
+		if caCert != "" {
+			return fmt.Errorf("providers.%s.ca_cert is set but providers.%s.api_key is empty", name, name)
+		}
 		return nil
 	}
 	if p := c.Providers.OpenAI; p != nil {
-		if err := check("open_ai", p.APIKey, p.ZrokShareToken, p.AgoraTunnel); err != nil {
+		if err := check("open_ai", p.APIKey, p.ZrokShareToken, p.AgoraTunnel, p.CACert); err != nil {
+			return err
+		}
+		if err := validateTrust("providers.open_ai", p.BaseURL, providers.DefaultOpenAIBaseURL, p.CACert, p.ZrokShareToken, p.AgoraTunnel); err != nil {
 			return err
 		}
 	}
 	if p := c.Providers.Anthropic; p != nil {
-		if err := check("anthropic", p.APIKey, p.ZrokShareToken, p.AgoraTunnel); err != nil {
+		if err := check("anthropic", p.APIKey, p.ZrokShareToken, p.AgoraTunnel, p.CACert); err != nil {
+			return err
+		}
+		if err := validateTrust("providers.anthropic", p.BaseURL, providers.DefaultAnthropicBaseURL, p.CACert, p.ZrokShareToken, p.AgoraTunnel); err != nil {
 			return err
 		}
 	}
@@ -251,6 +277,18 @@ func (c *Config) validateProviders() error {
 		}
 		if l.BaseURL != "" {
 			return fmt.Errorf("providers.local.base_url is ignored in multi-endpoint mode; move it onto an endpoint")
+		}
+		if l.CACert != "" {
+			return fmt.Errorf("providers.local.ca_cert is ignored in multi-endpoint mode; move it onto an endpoint")
+		}
+		for i, ep := range l.Endpoints {
+			if err := validateTrust(fmt.Sprintf("providers.local.endpoints[%d]", i), ep.BaseURL, providers.DefaultLocalBaseURL, ep.CACert, ep.ZrokShareToken, ep.AgoraTunnel); err != nil {
+				return err
+			}
+		}
+	} else if l != nil {
+		if err := validateTrust("providers.local", l.BaseURL, providers.DefaultLocalBaseURL, l.CACert, l.ZrokShareToken, l.AgoraTunnel); err != nil {
+			return err
 		}
 	}
 	if err := c.validateLocalCatalog(); err != nil {
@@ -326,6 +364,61 @@ func validateModels(field string, models []string) error {
 		}
 	}
 	return nil
+}
+
+// validateTrust refuses a ca_cert the site would never consult: over an
+// overlay, which identifies the far end, and against a base_url that is not
+// https, including a default one.
+func validateTrust(site, baseURL, defaultBaseURL, caCert, zrokToken, agoraTunnel string) error {
+	if caCert == "" {
+		return nil
+	}
+	if agoraTunnel != "" {
+		return fmt.Errorf("%s.ca_cert cannot be used with %s.agora_tunnel; the tunnel identifies the far end", site, site)
+	}
+	if zrokToken != "" {
+		return fmt.Errorf("%s.ca_cert cannot be used with %s.zrok_share_token; the share identifies the far end", site, site)
+	}
+	if baseURL == "" {
+		if !isHTTPS(defaultBaseURL) {
+			return fmt.Errorf("%s.ca_cert is set but %s.base_url is not https: it is omitted and defaults to '%s'", site, site, defaultBaseURL)
+		}
+		return nil
+	}
+	if !isHTTPS(baseURL) {
+		return fmt.Errorf("%s.ca_cert is set but %s.base_url is not https", site, site)
+	}
+	return nil
+}
+
+func isHTTPS(value string) bool {
+	parsed, err := url.Parse(value)
+	return err == nil && strings.EqualFold(parsed.Scheme, "https")
+}
+
+// validateTLS requires the listener's certificate and key together. whether a
+// listener is opened to use them is known only after CLI overrides, so New
+// checks that.
+func (c *Config) validateTLS() error {
+	if c.TLS == nil {
+		return nil
+	}
+	switch {
+	case c.TLS.Cert == "" && c.TLS.Key == "":
+		return fmt.Errorf("tls requires tls.cert and tls.key")
+	case c.TLS.Cert == "":
+		return fmt.Errorf("tls.key is set but tls.cert is empty")
+	case c.TLS.Key == "":
+		return fmt.Errorf("tls.cert is set but tls.key is empty")
+	}
+	return nil
+}
+
+// LocalListenerEnabled reports whether Run opens the local TCP listener: when
+// listen is set explicitly, or as the fallback when no overlay serves.
+func (c *Config) LocalListenerEnabled() bool {
+	zrokEnabled := c.Zrok != nil && c.Zrok.Share != nil && c.Zrok.Share.Enabled
+	return c.Listen != "" || (!zrokEnabled && !c.AgoraServeEnabled())
 }
 
 // validateBaseURL accepts an empty value as "not configured" and otherwise

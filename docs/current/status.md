@@ -4,6 +4,8 @@ The gateway reports what it knows about itself under `/gateway/v1`, beside the O
 
 Nothing about the `/v1` routes changes. A completion's body does not say which local endpoint served it; root reads that from the request feed.
 
+The surface's first reader is [`llm-gateway status`](#the-status-command).
+
 ## Routes
 
 | Route | Needs | Returns |
@@ -96,3 +98,23 @@ GET /gateway/v1/requests?after=3f9a1c07-1042&limit=100
 A position is opaque. With no `after`, the read returns the most recent requests up to `limit`. `limit` defaults to 100, and a larger value is read as 1000. A position that does not parse, or a `limit` that is not a positive integer, is `400 invalid_request_error`.
 
 `gap` is true when requests were missed since the position: the feed is bounded and dropped them, or the gateway restarted since the position was written. The read then starts from the oldest request the feed still holds. When nothing has arrived, `requests` is empty and `next` is the position asked from.
+
+## The `status` Command
+
+```
+llm-gateway status [--url http://localhost:8080] [--key <key>] [--ca-cert <pem>] [--requests <n>] [--json]
+```
+
+Reads a running gateway's snapshot and window and prints them: the gateway's version, uptime, and requests in flight; each endpoint with its state, last probe, and models, and any declaration mismatch; each model with its pool and whether it is servable; a fifteen-minute summary per model of requests, errors, and mean duration, time to first token, and tokens per second; and the recent refusals. Ages and the fifteen minutes are measured on the gateway's clock, from its `started_at` and `uptime_s`.
+
+| Flag | Meaning |
+|---|---|
+| `--url` | the gateway's address; default `http://localhost:8080` |
+| `--key` | the virtual key to read with; default `$LLM_GATEWAY_KEY`, so it need not sit in shell history |
+| `--ca-cert` | PEM file of the certificate authority to trust for an `https` gateway; see [Configuration](configuration.md#top-level-keys) for `tls` |
+| `--requests <n>` | also print the last *n* entries of the request feed, which needs a `root` key |
+| `--json` | print `{"snapshot": ..., "window": ...}`, each part exactly as the gateway sent it, plus `"requests"` with `--requests` |
+
+The key needs `read-only`; with `api_keys` disabled no key is needed. A key below a route's level prints the gateway's refusal, which names the level the route needs, and exits non-zero. Fields a newer gateway adds are ignored.
+
+The command reaches the gateway by URL. To read a gateway served over a zrok private share, run `zrok2 access private` for its share and point `--url` at the address it gives.

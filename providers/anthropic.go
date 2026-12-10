@@ -129,7 +129,7 @@ type anthropicStreamUsage struct {
 // NewAnthropic creates a new Anthropic provider.
 func NewAnthropic(apiKey, baseURL string) *Anthropic {
 	if baseURL == "" {
-		baseURL = "https://api.anthropic.com"
+		baseURL = DefaultAnthropicBaseURL
 	}
 	return &Anthropic{
 		apiKey:  apiKey,
@@ -141,7 +141,7 @@ func NewAnthropic(apiKey, baseURL string) *Anthropic {
 // NewAnthropicWithClient creates a new Anthropic provider with a custom HTTP client.
 func NewAnthropicWithClient(apiKey, baseURL string, client *http.Client) *Anthropic {
 	if baseURL == "" {
-		baseURL = "https://api.anthropic.com"
+		baseURL = DefaultAnthropicBaseURL
 	}
 	return &Anthropic{
 		apiKey:  apiKey,

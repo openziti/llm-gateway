@@ -75,6 +75,14 @@ func Validate(cfg *Config) error {
 				(!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
 				return fmt.Errorf("api_keys.sources[%d].base_url must be an absolute HTTP(S) URL", i)
 			}
+			// an overlay identifies the far end, so an authority to trust
+			// would never be consulted.
+			if source.CACert != "" && (strings.TrimSpace(source.AgoraTunnel) != "" || source.ZrokShareToken != "") {
+				return fmt.Errorf("api_keys.sources[%d].ca_cert cannot be used with agora_tunnel or zrok_share_token; the overlay identifies the far end", i)
+			}
+			if source.CACert != "" && !strings.EqualFold(parsed.Scheme, "https") {
+				return fmt.Errorf("api_keys.sources[%d].ca_cert is set but api_keys.sources[%d].base_url is not https", i, i)
+			}
 		}
 		if timeout > 0 && pollInterval > time.Duration(1<<63-1)-timeout {
 			return fmt.Errorf("api_keys.sources[%d].poll_interval plus timeout exceeds the supported duration", i)

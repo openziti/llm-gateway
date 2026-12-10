@@ -68,11 +68,12 @@ Every source has a stable identity used in logs and metric attributes. `name` is
 | `token` | empty | Bearer credential sent to the key API |
 | `agora_tunnel` | empty | Reach the API through an Agora dial tunnel |
 | `zrok_share_token` | empty | Reach the API through a zrok access |
+| `ca_cert` | empty | PEM file of the certificate authority to trust for an `https` `base_url`, in place of the system's roots |
 | `poll_interval` | `30s` | Refresh cadence |
 | `timeout` | `5s` | Per-request deadline |
 | `required` | `true` | Whether a failed initial load prevents startup |
 
-`${VAR}` references in an HTTP source's `base_url` and `token` are resolved once at configuration load. Source documents are data and are never environment-expanded. When both overlay fields are configured, Agora wins and the choice is logged without exposing either credential.
+`${VAR}` references in an HTTP source's `base_url` and `token` are resolved once at configuration load. Source documents are data and are never environment-expanded. When both overlay fields are configured, Agora wins and the choice is logged without exposing either credential. `ca_cert` cannot be combined with either overlay field, since the overlay identifies the far end, and needs an `https` `base_url`; either fails startup. See [Configuration](configuration.md#trusting-a-certificate-authority).
 
 ## Record Contract
 
@@ -95,9 +96,11 @@ Names are attribution identities rather than display labels. `Alice` and `alice`
 
 All encodings are strict. Unknown or duplicate fields, null required values, invalid patterns, malformed hashes, and invalid timestamps reject the complete configuration or source refresh. Optional restriction and expiry fields may be null and are treated as absent.
 
+A source record cannot carry a [`level`](api-keys.md#levels), so a record with one is refused as an unknown field: levels come only from the gateway's own config, because a remote key source must not be able to mint an owner.
+
 ## Inline Encoding
 
-Inline records sit directly under `api_keys.keys` and accept `name`, plaintext `key`, `allowed_models`, and `allowed_routes`:
+Inline records sit directly under `api_keys.keys` and accept `name`, plaintext `key`, `allowed_models`, `allowed_routes`, and `level` (config only; a source record cannot carry one):
 
 ```yaml
 api_keys:

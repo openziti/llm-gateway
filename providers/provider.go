@@ -4,6 +4,13 @@ import (
 	"context"
 )
 
+// the base_url each provider uses when none is configured.
+const (
+	DefaultOpenAIBaseURL    = "https://api.openai.com"
+	DefaultAnthropicBaseURL = "https://api.anthropic.com"
+	DefaultLocalBaseURL     = "http://localhost:11434"
+)
+
 // Provider defines the interface for LLM backend providers.
 type Provider interface {
 	// ChatCompletion sends a chat completion request and returns the response.

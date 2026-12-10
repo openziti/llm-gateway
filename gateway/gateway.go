@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -42,6 +43,7 @@ type Gateway struct {
 	startedAt        time.Time        // on the handler's clock, for the snapshot's uptime
 	window           *window
 	feed             *requestFeed
+	serverTLS        *tls.Config // the local listener's, when tls is configured
 }
 
 // clock returns the handler's clock.
@@ -76,6 +78,19 @@ func New(cfg *Config) (_ *Gateway, err error) {
 			g.cleanup()
 		}
 	}()
+
+	// tls applies to the local listener only, and whether that opens is known
+	// once CLI overrides are applied, which they are by now.
+	if cfg.TLS != nil {
+		if !cfg.LocalListenerEnabled() {
+			return nil, fmt.Errorf("tls applies only to the local listener, and none is opened; set listen")
+		}
+		serverTLS, terr := serverTLSConfig(cfg.TLS.Cert, cfg.TLS.Key)
+		if terr != nil {
+			return nil, fmt.Errorf("tls: %w", terr)
+		}
+		g.serverTLS = serverTLS
+	}
 
 	// bring up the agora subsystem before providers — provider wiring needs the
 	// per-tunnel dial clients. any failure here is fatal at boot (iteration 1).
@@ -173,7 +188,7 @@ func (g *Gateway) keySourceHTTPClient(source *keys.HTTPSourceConfig) (*http.Clie
 		g.accesses = append(g.accesses, access)
 		return access.HTTPClient(), nil
 	}
-	return http.DefaultClient, nil
+	return trustingClient(fmt.Sprintf("key source '%s' ca_cert", source.Name), source.CACert)
 }
 
 func (g *Gateway) newAccess(label, shareToken string) (*Access, error) {
@@ -216,6 +231,16 @@ func (g *Gateway) initProviders() error {
 			g.openaiHTTPClient = access.HTTPClient()
 			g.providers[providers.ProviderOpenAI] = providers.NewOpenAIWithClient(apiKey, baseURL, g.openaiHTTPClient)
 			dl.Info("initialized openai provider via zrok")
+		} else if g.cfg.Providers.OpenAI.CACert != "" {
+			// semantic routing inherits this client, so its openai calls trust
+			// the same authority.
+			client, err := trustingClient("providers.open_ai.ca_cert", g.cfg.Providers.OpenAI.CACert)
+			if err != nil {
+				return err
+			}
+			g.openaiHTTPClient = client
+			g.providers[providers.ProviderOpenAI] = providers.NewOpenAIWithClient(apiKey, baseURL, client)
+			dl.Infof("initialized openai provider at '%s' trusting '%s'", baseURL, g.cfg.Providers.OpenAI.CACert)
 		} else {
 			g.providers[providers.ProviderOpenAI] = providers.NewOpenAI(apiKey, baseURL)
 			if baseURL != "" {
@@ -248,6 +273,13 @@ func (g *Gateway) initProviders() error {
 			g.accesses = append(g.accesses, access)
 			g.providers[providers.ProviderAnthropic] = providers.NewAnthropicWithClient(apiKey, baseURL, access.HTTPClient())
 			dl.Info("initialized anthropic provider via zrok")
+		} else if g.cfg.Providers.Anthropic.CACert != "" {
+			client, err := trustingClient("providers.anthropic.ca_cert", g.cfg.Providers.Anthropic.CACert)
+			if err != nil {
+				return err
+			}
+			g.providers[providers.ProviderAnthropic] = providers.NewAnthropicWithClient(apiKey, baseURL, client)
+			dl.Infof("initialized anthropic provider at '%s' trusting '%s'", baseURL, g.cfg.Providers.Anthropic.CACert)
 		} else {
 			g.providers[providers.ProviderAnthropic] = providers.NewAnthropic(apiKey, baseURL)
 			if baseURL != "" {
@@ -278,12 +310,13 @@ func (g *Gateway) initLocal() error {
 			BaseURL:        cfg.BaseURL,
 			ZrokShareToken: cfg.ZrokShareToken,
 			AgoraTunnel:    cfg.AgoraTunnel,
+			CACert:         cfg.CACert,
 			Models:         cfg.Models,
 		}}
 	}
 
 	opts := make([]providers.EndpointOption, 0, len(endpoints))
-	for _, ep := range endpoints {
+	for i, ep := range endpoints {
 		opt := providers.EndpointOption{
 			Name:    ep.Name,
 			BaseURL: ep.BaseURL,
@@ -306,6 +339,18 @@ func (g *Gateway) initLocal() error {
 			}
 			g.accesses = append(g.accesses, access)
 			opt.HTTPClient = access.HTTPClient()
+		} else if ep.CACert != "" {
+			// the probe and every dispatch use this endpoint's own transport,
+			// so the authority covers both.
+			field := "providers.local.ca_cert"
+			if len(cfg.Endpoints) > 0 {
+				field = fmt.Sprintf("providers.local.endpoints[%d].ca_cert", i)
+			}
+			client, err := trustingClient(field, ep.CACert)
+			if err != nil {
+				return err
+			}
+			opt.HTTPClient = client
 		}
 		opts = append(opts, opt)
 	}
@@ -390,16 +435,11 @@ func (g *Gateway) Run() error {
 	var bound []boundServer
 
 	// local tcp — opt-in (explicit listen) or fallback (no overlay serves).
-	if g.cfg.Listen != "" || (!zrokEnabled && !agoraEnabled) {
-		addr := g.cfg.Listen
-		if addr == "" {
-			addr = ":8080"
-		}
-		listener, err := net.Listen("tcp", addr)
+	if g.cfg.LocalListenerEnabled() {
+		listener, err := g.listenLocal()
 		if err != nil {
-			return fmt.Errorf("listen on '%s': %w", addr, err)
+			return err
 		}
-		dl.Infof("listening on '%s'", addr)
 		bound = append(bound, boundServer{&http.Server{Handler: handler}, listener, "local"})
 	}
 
@@ -464,6 +504,25 @@ func (g *Gateway) Run() error {
 		shutdownHTTPServers(servers)
 		return err
 	}
+}
+
+// listenLocal opens the local TCP listener, serving https when tls is
+// configured.
+func (g *Gateway) listenLocal() (net.Listener, error) {
+	addr := g.cfg.Listen
+	if addr == "" {
+		addr = ":8080"
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen on '%s': %w", addr, err)
+	}
+	if g.serverTLS != nil {
+		dl.Infof("listening on '%s' (https)", addr)
+		return tls.NewListener(listener, g.serverTLS), nil
+	}
+	dl.Infof("listening on '%s'", addr)
+	return listener, nil
 }
 
 func logZrokServing(share *Share) {
@@ -598,7 +657,7 @@ func (g *Gateway) resolveRoutingProvider(provider, model string) (baseURL, apiKe
 		apiKey = g.cfg.Providers.OpenAI.APIKey
 		baseURL = g.cfg.Providers.OpenAI.BaseURL
 		if baseURL == "" {
-			baseURL = "https://api.openai.com"
+			baseURL = providers.DefaultOpenAIBaseURL
 		}
 		// overlay-backed when the provider is; base URL stays unchanged so
 		// TLS rides the overlay end-to-end.

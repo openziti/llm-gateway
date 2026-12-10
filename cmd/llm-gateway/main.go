@@ -23,5 +23,6 @@ func main() {
 func init() {
 	rootCmd.AddCommand(newRunCommand().cmd)
 	rootCmd.AddCommand(newGenkeyCommand().cmd)
+	rootCmd.AddCommand(newStatusCommand().cmd)
 	rootCmd.AddCommand(newVersionCommand().cmd)
 }

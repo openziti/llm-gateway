@@ -21,7 +21,7 @@ type OpenAI struct {
 // NewOpenAI creates a new OpenAI provider.
 func NewOpenAI(apiKey, baseURL string) *OpenAI {
 	if baseURL == "" {
-		baseURL = "https://api.openai.com"
+		baseURL = DefaultOpenAIBaseURL
 	}
 	return &OpenAI{
 		apiKey:  apiKey,
@@ -33,7 +33,7 @@ func NewOpenAI(apiKey, baseURL string) *OpenAI {
 // NewOpenAIWithClient creates a new OpenAI provider with a custom HTTP client.
 func NewOpenAIWithClient(apiKey, baseURL string, client *http.Client) *OpenAI {
 	if baseURL == "" {
-		baseURL = "https://api.openai.com"
+		baseURL = DefaultOpenAIBaseURL
 	}
 	return &OpenAI{
 		apiKey:  apiKey,

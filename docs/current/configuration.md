@@ -47,6 +47,10 @@ Variables are expanded once during config loading. This covers provider credenti
 ```yaml
 listen: ":8080"           # HTTP listen address; opt-in/fallback (see note below)
 
+tls:                      # optional: serve the local listener over https
+  cert: "/etc/llm-gateway/cert.pem"
+  key: "/etc/llm-gateway/key.pem"
+
 zrok:                     # optional: expose the gateway via zrok
   share:
     enabled: false
@@ -88,6 +92,8 @@ api_keys:                 # optional: virtual-key authentication and reloadable 
 
 The gateway serves over every enabled transport at once. The local TCP `listen` is **opt-in or fallback**: it starts when `listen` is explicitly set, or as the fallback when no overlay serves (neither `zrok.share.enabled` nor `agora.serve.enabled`). Omit `listen` with an overlay serve enabled to stay private-only -- no plaintext local port is opened.
 
+`tls` serves the local listener over `https` with the named PEM certificate and key. It applies to that listener only: the zrok and Agora listeners are already encrypted, and both ends identified, by their overlay. `tls` with no local listener opened fails startup, as do a `cert` without a `key` or the reverse, and a file that cannot be read.
+
 An inline key's `level` is `consumer` (the default), `read-only`, or `root`, and decides what it may read on the [status surface](status.md); any other value fails startup. Only inline keys carry a level. With `api_keys.enabled: false` the block is inert: levels and restrictions on its keys are ignored, and every caller reads at `read-only`. See [Virtual API Keys](api-keys.md#levels).
 
 See [Virtual API Keys](api-keys.md) for authentication, restrictions, and levels, and [Key Sources](key-sources.md) for the complete source, record, refresh, and staleness contract.
@@ -103,6 +109,7 @@ providers:
   open_ai:
     api_key: "${OPENAI_API_KEY}"      # required
     base_url: "https://api.openai.com" # optional: override for Azure or proxies
+    ca_cert: ""                        # optional: PEM authority to trust for base_url
     zrok_share_token: ""               # optional: reach the API through a zrok share
     agora_tunnel: ""                   # optional: reach the API through an Agora tunnel (wins over zrok)
 ```
@@ -116,6 +123,7 @@ providers:
   anthropic:
     api_key: "${ANTHROPIC_API_KEY}"      # required
     base_url: "https://api.anthropic.com" # optional: override base URL
+    ca_cert: ""                           # optional: PEM authority to trust for base_url
     zrok_share_token: ""                  # optional: reach the API through a zrok share
     agora_tunnel: ""                      # optional: reach the API through an Agora tunnel (wins over zrok)
 ```
@@ -130,6 +138,7 @@ Configured under the `local` key. Works with Ollama, vLLM, llama-server, SGLang,
 providers:
   local:
     base_url: "http://localhost:11434"  # optional (default: http://localhost:11434)
+    ca_cert: ""                         # optional: PEM authority to trust for base_url
     zrok_share_token: ""                # optional: reach the backend through a zrok share
     agora_tunnel: ""                    # optional: reach the backend through an Agora tunnel (wins over zrok)
     models: ["llama3"]                  # optional: declare the models served; omit to discover them
@@ -139,7 +148,7 @@ The single form is a catalog of one endpoint, named `local`, probed and health-c
 
 ### Local Backend (Multi-Endpoint)
 
-When `endpoints` is present, it replaces `base_url`, `zrok_share_token`, `agora_tunnel`, and `models`, which then belong on each endpoint; any of them left at the top level fails startup. See [docs/multi-endpoint.md](multi-endpoint.md) for details.
+When `endpoints` is present, it replaces `base_url`, `ca_cert`, `zrok_share_token`, `agora_tunnel`, and `models`, which then belong on each endpoint; any of them left at the top level fails startup. See [docs/multi-endpoint.md](multi-endpoint.md) for details.
 
 ```yaml
 providers:
@@ -149,7 +158,8 @@ providers:
         base_url: "http://10.0.0.1:11434"
         weight: 3             # optional: receives ~3x traffic (default: 1)
       - name: gpu-box-2
-        base_url: "http://10.0.0.2:11434"
+        base_url: "https://10.0.0.2:8443"
+        ca_cert: "/etc/llm-gateway/lab-ca.pem" # optional: PEM authority to trust for base_url
       - name: remote
         zrok_share_token: "abc123"
         models: ["qwen3.8-27b"] # optional: declare the models served; omit to discover them
@@ -162,7 +172,7 @@ These fail startup with an error naming the field:
 
 - an endpoint with no `name`, or two endpoints with the same one;
 - a `models` list that is present but empty (omit it to discover), or that holds an empty id;
-- a top-level `base_url`, `agora_tunnel`, `zrok_share_token`, or `models` beside `endpoints` ("move it onto an endpoint").
+- a top-level `base_url`, `ca_cert`, `agora_tunnel`, `zrok_share_token`, or `models` beside `endpoints` ("move it onto an endpoint").
 
 ### Connecting Providers via Zrok
 
@@ -171,6 +181,19 @@ Any provider can be reached through a zrok share instead of (or alongside) a dir
 ### Connecting Providers via Agora
 
 Any provider can also be reached over an Agora tunnel by setting `agora_tunnel`. This requires `agora.enabled: true`. The gateway attaches each unique tunnel once at startup and hands the provider a shared HTTP client that dials the tunnel. The `base_url` passes through unchanged, so a cloud-egress provider keeps its real `https://` URL and TLS rides the tunnel end-to-end. When both `agora_tunnel` and `zrok_share_token` are set on the same provider, **Agora wins**. See [docs/agora.md](agora.md) for the full block, serving, and the three scenarios.
+
+### Trusting a Certificate Authority
+
+An `https` `base_url` works out of the box when its certificate chains to an authority the system already trusts. For a lab's own certificates, `ca_cert` names a PEM file holding the authority to trust instead. It replaces the system's roots for that URL, as `curl --cacert` does, and covers everything the gateway sends there: completions, health probes, and model lists.
+
+`ca_cert` is accepted beside every `base_url`: `providers.open_ai`, `providers.anthropic`, `providers.local`, each `providers.local.endpoints[]`, and each [HTTP key source](key-sources.md#http-source-fields). Semantic routing's OpenAI calls use the OpenAI provider's client, so they trust the same authority.
+
+These fail startup with an error naming the field:
+
+- `ca_cert` beside `zrok_share_token` or `agora_tunnel` on the same site, since the overlay identifies the far end and the authority would never be consulted;
+- `ca_cert` where the `base_url` is not `https`, including an omitted one: the local provider defaults to `http://localhost:11434`;
+- `ca_cert` on `providers.open_ai` or `providers.anthropic` with no `api_key`, since the provider is never built;
+- a `ca_cert` file that cannot be read or holds no PEM certificate.
 
 ## Metrics Configuration
 
@@ -202,7 +225,7 @@ This is useful for debugging semantic routing decisions -- it shows exactly what
 5. Initialize OpenTelemetry metrics when enabled.
 6. Boot-load inline, file, and HTTP key contributions; publish one composed snapshot; start source refresh loops.
 7. Initialize the semantic router when configured.
-8. Start the HTTP server over every enabled transport (local, zrok share, and/or Agora tunnel).
+8. Start the HTTP server over every enabled transport (local, zrok share, and/or Agora tunnel); the local listener serves `https` when `tls` is set.
 9. Dispatch `SIGHUP` to reloadable key sources on Unix; wait for SIGINT or SIGTERM to shut down.
 
 On shutdown, HTTP servers drain first. The key store then cancels and joins every refresh before the gateway closes providers, its zrok share, zrok access objects, and the Agora subsystem. That ordering ensures a key-source request finishes using its borrowed overlay transport before the transport owner is closed. Ephemeral zrok shares are deleted; supplied persistent shares are only disconnected.

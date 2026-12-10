@@ -57,6 +57,7 @@ type HTTPSourceConfig struct {
 	Token          string        `dd:"token,+secret"`
 	AgoraTunnel    string        `dd:"agora_tunnel"`
 	ZrokShareToken string        `dd:"zrok_share_token,+secret"`
+	CACert         string        `dd:"ca_cert"`
 	PollInterval   time.Duration `dd:"poll_interval"`
 	Timeout        time.Duration
 	Required       *bool

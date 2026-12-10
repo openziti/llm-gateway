@@ -21,7 +21,7 @@ type Local struct {
 // NewLocal creates a new local provider with direct HTTP access.
 func NewLocal(baseURL string) *Local {
 	if baseURL == "" {
-		baseURL = "http://localhost:11434"
+		baseURL = DefaultLocalBaseURL
 	}
 	return &Local{
 		baseURL: baseURL,
@@ -33,7 +33,7 @@ func NewLocal(baseURL string) *Local {
 // use this for zrok-based connections.
 func NewLocalWithClient(baseURL string, client *http.Client) *Local {
 	if baseURL == "" {
-		baseURL = "http://localhost:11434"
+		baseURL = DefaultLocalBaseURL
 	}
 	return &Local{
 		baseURL: baseURL,
