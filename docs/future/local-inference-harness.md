@@ -1,10 +1,10 @@
 # Local Inference: Harness and Control
 
-*Second spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](../current/status.md). Its work order will be `local-inference-harness-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
+*Second spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](../current/status.md). Its work order is `local-inference-harness-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael, and none remains.*
 
 ## What This Is
 
-The hub spec taught the gateway to know its lab. This one lets the owner operate it.
+The hub taught the gateway to know its lab. This one lets the owner operate it.
 
 Two things are added. A *harness* is a small process on each inference host that can start and stop the engines declared to it and report what the host's GPUs are doing. And *control* is what the hub offers a root key on top of that: start an engine, stop one, claim a GPU for something else, release it.
 
@@ -18,7 +18,7 @@ The alternative was the hub reaching into hosts over SSH and running the same co
 
 The harness is deliberately narrow. It knows only the engines its own config declares. The hub sends it a name and a verb and never a command, so the list of what may be done on a host lives on that host, written by whoever owns it. Nothing in a request reaches a shell.
 
-It also stays out of the inference path. The hub goes on dialing engines directly, exactly as the hub spec describes. If a harness dies, control and host statistics for that host go dark and inference carries on.
+It also stays out of the inference path. The hub goes on dialing engines directly, through its [catalog](../current/multi-endpoint.md), exactly as it does today. If a harness dies, control and host statistics for that host go dark and inference carries on.
 
 ## Engines, Hosts, and Where Each Is Declared
 
@@ -71,7 +71,7 @@ The runner stays inside the harness. The hub, the status surface, and every read
 
 The hub dials each harness, the way it dials an endpoint, and a harness is reached in the same ways an endpoint is: over zrok, or by URL. The two share a token, whatever the transport.
 
-Over zrok the harness serves on a share of its own and opens no port on the LAN. By `https` URL it serves with a certificate and key it is given, and the hub is told which authority to trust, as the hub spec describes for endpoints. Serving with a certificate is new to the gateway, and the hub spec's rule gives it to every listener the binary opens. By plain `http` URL the token travels in the clear, as inference on a LAN already does.
+Over zrok the harness serves on a share of its own and opens no port on the LAN. By `https` URL it serves with a certificate and key it is given, and the hub is told which authority to trust, as it is for endpoints ([configuration](../current/configuration.md)). The gateway's own listener serves with a certificate the same way, and the harness's listener follows the same rule. By plain `http` URL the token travels in the clear, as inference on a LAN already does.
 
 The example deployment is assumed, for now, to use zrok between the hub and its hosts. That is not settled. The examples above name the harness by URL for readability.
 
@@ -100,11 +100,11 @@ Joined with what the hub already knows about the endpoint, an engine is in one o
 | claimed | stopped because a GPU it occupies is claimed |
 | failed | its runner reports that it failed |
 
-This is the distinction the hub spec could not make. A stopped engine and a failed one both look merely unhealthy to a probe; the harness knows which it is.
+This is the distinction the hub alone cannot make. A stopped engine and a failed one both look merely unhealthy to a probe; the harness knows which it is.
 
 An engine with no endpoint takes its state from its runner alone. While its runner reports it running it is *running*. It is never *ready*, *loading*, *unresponsive*, or *draining*, because each of those says something about an endpoint the hub does not have.
 
-An endpoint with no engine behind it keeps the hub spec's two states.
+An endpoint with no engine behind it keeps its two states, healthy and unhealthy ([status surface](../current/status.md)).
 
 ## Start and Stop
 
@@ -166,7 +166,7 @@ If an engine will not stop, the claim is held anyway and the conflict is reporte
 
 Control needs a root key. With authentication disabled there is no root, and so no control at all.
 
-A read-only key sees hosts, GPUs, engines, their states, and that a GPU is claimed and since when. It does not see who claimed it, the note, or who started and stopped what; those name people, and names stay with root, as in the hub spec. A consumer whose model is unavailable is told that the GPU is claimed and since when, and no more.
+A read-only key sees hosts, GPUs, engines, their states, and that a GPU is claimed and since when. It does not see who claimed it, the note, or who started and stopped what; those name people, and names stay with root, as they do across the [status surface](../current/status.md). A consumer whose model is unavailable is told that the GPU is claimed and since when, and no more.
 
 At the machine, anyone who can run the harness's own command as the engine-owning account may claim and release. Being logged in as that account is its own authority.
 
@@ -178,7 +178,7 @@ Control rides the same door as inference, as decided. The condition recorded for
 
 The snapshot gains hosts as first-class things: each harness with its reachability, its GPUs, its engines and their states, and its claims. Endpoints gain the richer states above. The window gains GPU utilization and memory per GPU. Root gains the log of recent control actions.
 
-A harness that cannot be reached is shown as unreachable. Its engines' states become unknown, their endpoints fall back to the hub spec's plain health, control for that host fails with a clear error, and inference is untouched.
+A harness that cannot be reached is shown as unreachable. Its engines' states become unknown, their endpoints fall back to plain health, control for that host fails with a clear error, and inference is untouched.
 
 ## Scenarios
 
@@ -208,7 +208,7 @@ Each line is a boundary, the call, why, and what would reopen it.
 - **Who owns the grace period.** The harness, with the hub cooperating by reporting idleness. One mechanism then serves claims from the hub and claims at the machine.
 - **The runner and everything above it.** Separate, and drawn now with one implementation. Systemd user units are the only runner built; containers are expected next if this merges, so the engine declaration names its runner, the engine states are runner-neutral, and unit names never leave the harness. Any runner starts and stops only what the host already defines.
 - **What the lab is, and what may be done to it.** Separate. Topology is the hub's config; permission is each harness's.
-- **Harness wire types and the model behind them.** Separate, and bound with `dd` from the start, as the hub spec decides for its own surface.
+- **Harness wire types and the model behind them.** Separate, and bound with `dd` from the start, as the hub's own `status` types are.
 - **Enforcement of a claim.** At a start request and at harness startup; reported, not enforced, against a person at the machine.
 - **Errors by tier.** At boot, the hub refuses an endpoint that names an unknown harness or a linked endpoint with no declared models, and a harness refuses a declared unit that does not exist, or a certificate it is given and cannot load. On the control path, a refused or failed verb is an error to the caller that names the reason, and never ends either process. In the polling loop, an unreachable harness is logged and shown, and the loop continues. On the inference path, a harness failure changes nothing.
 - **One door, and public shares.** Control rides the inference door at root level. A gateway with a harness configured refuses a public share. Reopen when someone needs both, which is when a separate control door earns its place.

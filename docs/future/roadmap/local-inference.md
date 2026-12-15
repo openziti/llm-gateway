@@ -16,6 +16,8 @@ log:
     note: hub work order drawn — docs/future/local-inference-hub-work-order.md
   - stamp: 2026-12-10
     note: hub built, stages 1–5 — docs/journal/2026-12-10.md
+  - stamp: 2026-12-10
+    note: harness work order drawn — docs/future/local-inference-harness-work-order.md
 ---
 
 Use the models on your own hardware from wherever you work. Make the gateway an always-on hub in front of private inference hosts: it knows which engine serves which model, reports its own state, and lets its owner operate the hardware from a laptop — reached over zrok, never as a public model API.
