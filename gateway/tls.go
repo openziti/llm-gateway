@@ -29,9 +29,9 @@ func NewTrustingClient(caCert string) (*http.Client, error) {
 	return &http.Client{Transport: transport}, nil
 }
 
-// serverTLSConfig loads the certificate and key the local listener serves
+// ServerTLSConfig loads the certificate and key the local listener serves
 // with.
-func serverTLSConfig(cert, key string) (*tls.Config, error) {
+func ServerTLSConfig(cert, key string) (*tls.Config, error) {
 	pair, err := tls.LoadX509KeyPair(cert, key)
 	if err != nil {
 		return nil, err

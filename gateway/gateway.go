@@ -85,7 +85,7 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		if !cfg.LocalListenerEnabled() {
 			return nil, fmt.Errorf("tls applies only to the local listener, and none is opened; set listen")
 		}
-		serverTLS, terr := serverTLSConfig(cfg.TLS.Cert, cfg.TLS.Key)
+		serverTLS, terr := ServerTLSConfig(cfg.TLS.Cert, cfg.TLS.Key)
 		if terr != nil {
 			return nil, fmt.Errorf("tls: %w", terr)
 		}

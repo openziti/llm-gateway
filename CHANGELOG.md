@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+FEATURE: `llm-gateway harness run` runs alongside local inference engines, starts and stops its declared systemd user units, and reports engine state and NVIDIA GPU use. `llm-gateway harness status` reads the host's state over the local socket. See [docs/current/harness.md](docs/current/harness.md).
+
 CHANGE: **A hosted provider is sent only the models on its own list, and a model name that no local endpoint serves and no hosted provider lists is refused with `404`**. A name used to go to OpenAI or Anthropic by its prefix alone, matched case-insensitively, and anything else was forwarded to a local backend to see what happened. Both providers' lists are now fetched from their own `/v1/models` at startup and refreshed in the background; Anthropic's replaces the list compiled into the gateway, so a new Claude model routes as soon as Anthropic lists it. While a hosted list can't be fetched, a name the gateway can't otherwise place is a `503` naming that provider. A backend that answers to names it doesn't list -- a server that ignores the `model` field is the common case -- needs a `models` declaration for the names it should receive. See [docs/current/providers.md](docs/current/providers.md#model-routing).
 
 CHANGE: **Every local endpoint needs a `name`, unique among the endpoints**, and an endpoint without one now fails startup. The documentation already said every endpoint has one; the gateway now keys endpoints by it. A top-level `providers.local.base_url` beside `endpoints` is now refused at startup too, where it used to be silently ignored; move it onto an endpoint.
