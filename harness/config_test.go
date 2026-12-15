@@ -25,6 +25,10 @@ func TestConfigRejectsUnsupportedSettings(t *testing.T) {
 		{"typo", "listen: ':8090'\ntoken: token\nengines: [{name: test, gpu: [0], systemd: {units: [test.service]}}]", "gpu"},
 		{"missing token", "listen: ':8090'", "token is required"},
 		{"empty token expansion", "listen: ':8090'\ntoken: '${HARNESS_EMPTY_TOKEN}'", "token is required"},
+		{"token ending in a newline", "listen: ':8090'\ntoken: \"test\\n\"", "token ends in whitespace"},
+		{"token ending in a space", "listen: ':8090'\ntoken: 'test '", "token ends in whitespace"},
+		{"negative grace", "listen: ':8090'\ntoken: test\ngrace: -2m", "grace -2m0s is negative"},
+		{"another account's home", "listen: ':8090'\ntoken: test\nstate: ~other/harness.json", `state "~other/harness.json" names another account's home`},
 		{"no listener", "token: test", "requires listen"},
 		{"tls without listen", "token: test\ntls: {cert: cert, key: key}\nzrok: {share: {enabled: true}}", "tls requires listen"},
 		{"public", "token: test\nzrok: {share: {enabled: true, mode: public}}", "public zrok share"},
@@ -117,5 +121,12 @@ func TestUnwritableStatePathFailsBoot(t *testing.T) {
 				t.Fatalf("want a boot write error naming %s, got %v", cfg.State, err)
 			}
 		})
+	}
+}
+
+func TestConfigAcceptsNoGrace(t *testing.T) {
+	cfg, err := loadTestConfig(t, "listen: ':8090'\ntoken: test\ngrace: 0s")
+	if err != nil || cfg.Grace == nil || *cfg.Grace != 0 {
+		t.Fatalf("grace: 0s: got %+v, %v", cfg, err)
 	}
 }

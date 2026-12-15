@@ -76,6 +76,8 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, fmt.Errorf("expand state path: %w", err)
 		}
 		cfg.State = filepath.Join(home, strings.TrimPrefix(cfg.State, "~"))
+	} else if strings.HasPrefix(cfg.State, "~") {
+		return nil, fmt.Errorf("state %q names another account's home; only a leading ~/ is expanded", cfg.State)
 	}
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -86,6 +88,15 @@ func LoadConfig(path string) (*Config, error) {
 func (c *Config) validate() error {
 	if c.Token == "" {
 		return fmt.Errorf("harness token is required")
+	}
+	// no request could carry one of these: http trims a header's trailing
+	// whitespace and forbids control characters in it.
+	if strings.TrimRight(c.Token, " \t") != c.Token ||
+		strings.ContainsFunc(c.Token, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+		return fmt.Errorf("harness token ends in whitespace or contains a control character")
+	}
+	if c.Grace != nil && *c.Grace < 0 {
+		return fmt.Errorf("grace %s is negative", *c.Grace)
 	}
 	if c.TLS != nil && c.Listen == "" {
 		return fmt.Errorf("harness tls requires listen")

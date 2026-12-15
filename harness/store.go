@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/michaelquigley/df/dd"
@@ -13,6 +14,7 @@ import (
 
 type savedState struct {
 	EngineChanges map[string]Change
+	Claims        []Claim
 }
 
 type store struct {
@@ -39,11 +41,29 @@ func (s *store) changes() map[string]Change {
 	return maps.Clone(s.data.EngineChanges)
 }
 
+func (s *store) claims() []Claim {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.data.Claims)
+}
+
+// setClaims keeps the new claims even when they cannot be written, so the next
+// write that succeeds carries them.
+func (s *store) setClaims(claims []Claim) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data.Claims = claims
+	if err := s.write(s.data); err != nil {
+		return fmt.Errorf("save harness state %q: %w", s.path, err)
+	}
+	return nil
+}
+
 func (s *store) record(name string, change Change) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	next := savedState{EngineChanges: make(map[string]Change, len(s.data.EngineChanges)+1)}
+	next := savedState{EngineChanges: make(map[string]Change, len(s.data.EngineChanges)+1), Claims: s.data.Claims}
 	maps.Copy(next.EngineChanges, s.data.EngineChanges)
 	next.EngineChanges[name] = change
 	if err := s.write(next); err != nil {

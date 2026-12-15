@@ -6,14 +6,17 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/michaelquigley/df/dd"
@@ -23,6 +26,7 @@ import (
 
 const statePath = "/harness/v1/state"
 const enginePath = "/harness/v1/engines/"
+const gpuPath = "/harness/v1/gpus/"
 
 type Server struct {
 	token   [sha256.Size]byte
@@ -31,6 +35,7 @@ type Server struct {
 	byName  map[string]*engine
 	sampler gpuSampler
 	store   *store
+	claims  *claims
 }
 
 type engine struct {
@@ -39,6 +44,10 @@ type engine struct {
 	units  []string
 	runner Runner
 	mu     sync.Mutex // serialize verbs and their last-change writes for this engine
+
+	// a release could not start it. the runner alone may still say stopped, as
+	// it does for a masked unit.
+	startFailed atomic.Bool
 }
 
 func NewServer(ctx context.Context, cfg *Config) (*Server, error) {
@@ -61,17 +70,41 @@ func newServer(ctx context.Context, cfg *Config, exec execCommand, readFile func
 	if cfg.Grace != nil {
 		s.grace = *cfg.Grace
 	}
+	declared := make(map[string]declaredUnit) // by systemd's name
 	for _, config := range cfg.Engines {
 		runner, err := newSystemdRunner(ctx, config.Systemd.Units, exec)
 		if err != nil {
 			return nil, fmt.Errorf("engine %q: %w", config.Name, err)
+		}
+		for i, id := range runner.ids {
+			unit := declaredUnit{engine: config.Name, name: runner.units[i]}
+			if first, ok := declared[id]; ok {
+				return nil, duplicateUnit(id, first, unit)
+			}
+			declared[id] = unit
 		}
 		engine := &engine{name: config.Name, gpus: slices.Clone(config.GPUs), units: runner.units, runner: runner}
 		s.engines = append(s.engines, engine)
 		s.byName[engine.name] = engine
 		s.sampler.runners = append(s.sampler.runners, runner)
 	}
+	s.claims = newClaims(s.engines, store, s.grace)
 	return s, nil
+}
+
+type declaredUnit struct{ engine, name string }
+
+// duplicateUnit describes a unit declared twice. shared between engines, it
+// would let a start of one put the other back on a claimed GPU.
+func duplicateUnit(id string, first, second declaredUnit) error {
+	message := fmt.Sprintf("engines %q and %q both declare systemd unit %q", first.engine, second.engine, id)
+	if first.engine == second.engine {
+		message = fmt.Sprintf("engine %q declares systemd unit %q twice", first.engine, id)
+	}
+	if first.name != id || second.name != id {
+		message += fmt.Sprintf(", as %q and %q", first.name, second.name)
+	}
+	return errors.New(message)
 }
 
 // Serve runs the authenticated listeners supplied by the command and the
@@ -85,12 +118,19 @@ func (s *Server) Serve(ctx context.Context, listeners ...net.Listener) error {
 	if err != nil {
 		return err
 	}
+	if socket != nil {
+		defer socket.Close()
+	}
+	// after the socket, which a second harness on this account cannot open, and
+	// before anything can be asked of this one.
+	if err := s.claims.resume(ctx); err != nil {
+		return fmt.Errorf("resume claims: %w", err)
+	}
 	errCh := make(chan error, len(listeners)+1)
 	for _, listener := range listeners {
 		go func() { errCh <- remote.Serve(listener) }()
 	}
 	if socket != nil {
-		defer socket.Close()
 		go func() { errCh <- local.Serve(socket) }()
 	}
 	sampled := make(chan struct{})
@@ -181,6 +221,19 @@ func (s *Server) handler(local bool) http.Handler {
 				return
 			}
 		}
+		if tail, ok := strings.CutPrefix(path, gpuPath); ok {
+			index, verb, _ := strings.Cut(tail, "/")
+			if verb == "claim" || verb == "release" || verb == "idle" {
+				if r.Method != http.MethodPost {
+					w.Header().Set("Allow", http.MethodPost)
+					providers.HandleMethodNotAllowed(w, r)
+					return
+				}
+				index, _ = url.PathUnescape(index)
+				s.handleGPUVerb(w, r, index, verb)
+				return
+			}
+		}
 		providers.HandleNotFound(w, r)
 	})
 }
@@ -200,7 +253,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	w.Write(body)
 }
 
-func (s *Server) state(ctx context.Context) (*State, error) {
+// hostGPUs are the GPUs nvidia-smi reports, and any others an engine declares
+// or a claim names. a claim's GPU stays listed when nvidia-smi stops answering.
+func (s *Server) hostGPUs(claims []Claim) []GPU {
 	byIndex := make(map[int]GPU)
 	for _, gpu := range s.sampler.snapshot() {
 		byIndex[gpu.Index] = gpu
@@ -212,20 +267,47 @@ func (s *Server) state(ctx context.Context) (*State, error) {
 			}
 		}
 	}
-	indices := make([]int, 0, len(byIndex))
-	for index := range byIndex {
-		indices = append(indices, index)
+	for _, claim := range claims {
+		if _, ok := byIndex[claim.GPU]; !ok {
+			byIndex[claim.GPU] = GPU{Index: claim.GPU}
+		}
 	}
-	slices.Sort(indices)
-	state := &State{GraceS: s.grace.Seconds(), GPUs: make([]GPU, 0, len(indices)), Engines: make([]Engine, 0, len(s.engines))}
-	for _, index := range indices {
-		state.GPUs = append(state.GPUs, byIndex[index])
+	gpus := make([]GPU, 0, len(byIndex))
+	for _, index := range slices.Sorted(maps.Keys(byIndex)) {
+		gpus = append(gpus, byIndex[index])
 	}
+	return gpus
+}
+
+func (s *Server) state(ctx context.Context) (*State, error) {
+	// claims before engines. a claim read after an engine it has just stopped
+	// would report that engine as running on a held GPU.
+	claims := s.claims.snapshot()
+	gpus := s.hostGPUs(claims)
+	indices := make([]int, 0, len(gpus))
+	for _, gpu := range gpus {
+		indices = append(indices, gpu.Index)
+	}
+	state := &State{GraceS: s.grace.Seconds(), GPUs: gpus, Engines: make([]Engine, 0, len(s.engines)), Claims: claims}
 	changes := s.store.changes()
 	for _, engine := range s.engines {
 		status, since, err := engine.runner.State(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read engine %q: %s", engine.name, engine.runnerMessage(err))
+		}
+		if status == Running {
+			engine.startFailed.Store(false)
+		} else if status == Stopped && engine.startFailed.Load() {
+			status = Failed
+		}
+		for i := range claims {
+			claim := &claims[i]
+			if status == Running && claim.State == ClaimHeld && engine.occupies(claim.GPU) {
+				claim.Conflicts = append(claim.Conflicts, engine.name)
+			}
+			if status == Stopped && slices.Contains(claim.Stopped, engine.name) {
+				status = Claimed
+			}
 		}
 		row := Engine{Name: engine.name, GPUs: engine.gpus, State: status}
 		if row.GPUs == nil {
@@ -258,20 +340,116 @@ func (s *Server) handleVerb(w http.ResponseWriter, r *http.Request, name, verb s
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	if verb == "start" {
+		if claim := s.claims.blocking(engine, nil); claim != "" {
+			err := refusedError(claim)
+			logVerb(verb, fmt.Sprintf("engine %q", name), *action, err)
+			writeVerbError(w, err)
+			return
+		}
 		err = engine.runner.Start(r.Context())
 	} else {
 		err = engine.runner.Stop(r.Context())
+		if err == nil {
+			s.claims.stopped(name)
+		}
 	}
 	if err == nil {
+		engine.startFailed.Store(false)
 		err = s.store.record(name, Change{When: time.Now().UTC(), Verb: verb, EngineAction: *action})
 	}
+	logVerb(verb, fmt.Sprintf("engine %q", name), *action, err)
 	if err != nil {
-		dl.Warnf("harness %s engine %q by %q why %q: %v", verb, name, action.By, action.Why, err)
 		providers.WriteError(w, providers.ErrProviderError(engine.runnerMessage(err)), http.StatusInternalServerError)
 		return
 	}
-	dl.Infof("harness %s engine %q by %q why %q: ok", verb, name, action.By, action.Why)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleGPUVerb answers a claim or a release with the host's state.
+func (s *Server) handleGPUVerb(w http.ResponseWriter, r *http.Request, name, verb string) {
+	gpu, err := strconv.Atoi(name)
+	known := err == nil && strconv.Itoa(gpu) == name &&
+		slices.ContainsFunc(s.hostGPUs(s.claims.snapshot()), func(host GPU) bool { return host.Index == gpu })
+	if !known {
+		dl.Infof("harness %s gpu %q: unknown GPU", verb, name)
+		providers.WriteError(w, providers.NewAPIError(fmt.Sprintf("unknown GPU %q", name), providers.ErrorTypeNotFound), http.StatusNotFound)
+		return
+	}
+	var action EngineAction
+	var run func() error
+	body := http.MaxBytesReader(w, r.Body, 64<<10)
+	switch verb {
+	case "claim":
+		var request *ClaimRequest
+		if request, err = dd.NewJSONReader[ClaimRequest](body, dd.Strict()); err == nil {
+			if request.Grace != "" && request.Grace != GraceHost && request.Grace != GraceNone {
+				dl.Infof("harness claim gpu %d: unknown grace %q", gpu, request.Grace)
+				providers.WriteError(w, providers.NewAPIError(fmt.Sprintf("unknown grace %q (expected host or none)", request.Grace),
+					providers.ErrorTypeInvalidRequest), http.StatusBadRequest)
+				return
+			}
+			action = EngineAction{By: request.By, Why: request.Note}
+			run = func() error { return s.claims.claim(r.Context(), gpu, request) }
+		}
+	case "release":
+		var request *EngineAction
+		if request, err = dd.NewJSONReader[EngineAction](body, dd.Strict()); err == nil {
+			action = *request
+			// a caller that goes away must not leave a release half done.
+			run = func() error { return s.claims.release(context.WithoutCancel(r.Context()), gpu, action) }
+		}
+	case "idle":
+		var report *IdleReport
+		if report, err = dd.NewJSONReader[IdleReport](body, dd.Strict()); err == nil {
+			for _, engine := range report.Engines {
+				if s.byName[engine] == nil {
+					dl.Infof("harness idle gpu %d: unknown engine %q", gpu, engine)
+					providers.WriteError(w, providers.NewAPIError(fmt.Sprintf("unknown engine %q", engine), providers.ErrorTypeNotFound), http.StatusNotFound)
+					return
+				}
+			}
+			action = report.EngineAction
+			run = func() error { return s.claims.idle(gpu, report.Engines) }
+		}
+	}
+	if err != nil {
+		dl.Infof("harness %s gpu %d: invalid request body", verb, gpu)
+		providers.WriteError(w, providers.ErrInvalidJSON, http.StatusBadRequest)
+		return
+	}
+	err = run()
+	logVerb(verb, fmt.Sprintf("gpu %d", gpu), action, err)
+	if err != nil {
+		writeVerbError(w, err)
+		return
+	}
+	if verb == "idle" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.handleState(w, r)
+}
+
+func writeVerbError(w http.ResponseWriter, err error) {
+	if _, refused := err.(refusedError); refused {
+		providers.WriteError(w, providers.NewAPIError(err.Error(), providers.ErrorTypeInvalidRequest), http.StatusConflict)
+		return
+	}
+	providers.WriteError(w, providers.ErrProviderError(err.Error()), http.StatusInternalServerError)
+}
+
+func logVerb(verb, target string, action EngineAction, err error) {
+	if err != nil {
+		dl.Warnf("harness %s %s by %q why %q: %v", verb, target, action.By, action.Why, err)
+		return
+	}
+	dl.Infof("harness %s %s by %q why %q: ok", verb, target, action.By, action.Why)
+}
+
+// occupies reports whether the engine uses a GPU. an engine that omitted gpus
+// uses them all.
+func (e *engine) occupies(gpu int) bool {
+	return e.gpus == nil || slices.Contains(e.gpus, gpu)
 }
 
 func (e *engine) runnerMessage(err error) string {

@@ -6,6 +6,7 @@ type State struct {
 	GraceS  float64 `dd:"grace_s"`
 	GPUs    []GPU   `dd:"gpus"`
 	Engines []Engine
+	Claims  []Claim
 }
 
 type GPU struct {
@@ -17,6 +18,10 @@ type GPU struct {
 	OtherMiB       *int64   `dd:"other_mib,+omitempty"`
 	UtilizationPct *float64 `dd:"utilization_pct,+omitempty"`
 }
+
+// Claimed is how the wire reports a stopped engine that a claim stopped. no
+// runner reports it.
+const Claimed RunState = "claimed"
 
 type Engine struct {
 	Name       string
@@ -35,4 +40,39 @@ type Change struct {
 	When time.Time
 	Verb string
 	EngineAction
+}
+
+type ClaimState string
+
+const (
+	ClaimPending ClaimState = "pending" // its engines are still being stopped
+	ClaimHeld    ClaimState = "held"
+)
+
+type Claim struct {
+	GPU        int `dd:"gpu"`
+	State      ClaimState
+	Since      time.Time
+	GraceUntil *time.Time `dd:"grace_until,+omitempty"`
+	By         string
+	Note       string
+	Stopped    []string // engines release will start: those this claim stopped, or tried to
+	Conflicts  []string // engines running on the GPU while the claim is held
+}
+
+// the values of ClaimRequest.Grace. empty means the host's.
+const (
+	GraceHost = "host"
+	GraceNone = "none"
+)
+
+type ClaimRequest struct {
+	By    string
+	Note  string
+	Grace string
+}
+
+type IdleReport struct {
+	EngineAction
+	Engines []string
 }

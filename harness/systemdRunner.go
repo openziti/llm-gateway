@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -9,10 +10,11 @@ import (
 	"time"
 )
 
-const showProperties = "LoadState,ActiveState,InactiveExitTimestamp,InactiveEnterTimestamp,ControlGroup"
+const showProperties = "Id,LoadState,CanStart,CanStop,ActiveState,InactiveExitTimestamp,InactiveEnterTimestamp,ControlGroup"
 
 type systemdRunner struct {
 	units []string
+	ids   []string // systemd's own name for each unit, which an alias hides
 	exec  execCommand
 }
 
@@ -26,6 +28,13 @@ func newSystemdRunner(ctx context.Context, units []string, exec execCommand) (*s
 		if err != nil {
 			return nil, err
 		}
+		for _, property := range []string{"CanStart", "CanStop"} {
+			if unit[property] == "no" {
+				return nil, fmt.Errorf("systemd unit %q reported %s=no, so the harness could never %s it",
+					name, property, strings.ToLower(strings.TrimPrefix(property, "Can")))
+			}
+		}
+		runner.ids = append(runner.ids, cmp.Or(unit["Id"], name))
 	}
 	return runner, nil
 }

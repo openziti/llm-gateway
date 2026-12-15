@@ -55,7 +55,7 @@ The harness config is bound with `dd.Strict()`, unlike the hub's forgiving main 
 
 `token` and `state` expand `${VAR}` once at load; `token` resolving empty is a boot error. `state` also expands a leading `~`.
 
-Boot errors, each directed: no `token`; neither `listen` nor an enabled zrok share; `tls` with no `listen`; an engine with an empty or duplicate name; an engine with no runner block, or with two; a negative GPU index; a declared unit systemd does not know (below); a certificate that cannot be loaded; and a zrok share in public mode. The last is beyond the spec: the harness's API is control, and the same reasoning that makes a hub with harnesses refuse a public share applies to the harness's own. A harness on an ephemeral share gets a new token on every start, which the hub's config cannot follow, so the docs say a persistent share is the one to use.
+Boot errors, each directed: no `token`; neither `listen` nor an enabled zrok share; `tls` with no `listen`; an engine with an empty or duplicate name; an engine with no runner block, or with two; a negative GPU index; a declared unit systemd does not know (below), or reports as one it will not start or stop by request (`CanStart=no`, `CanStop=no`); a certificate that cannot be loaded; two engines declaring the same unit, or one engine declaring a unit twice, compared by the `Id` systemd reports, so an alias or a short name counts as the unit it names; a negative `grace`, with `0s` allowed; a `token` that ends in whitespace or contains a control character, which no request could carry; a `state` under another account's `~name`; and a zrok share in public mode, whether the harness would create it or is attaching to it by token. The last is beyond the spec: the harness's API is control, and the same reasoning that makes a hub with harnesses refuse a public share applies to the harness's own. A harness on an ephemeral share gets a new token on every start, which the hub's config cannot follow, so the docs say a persistent share is the one to use.
 
 ### The runner
 
@@ -70,7 +70,7 @@ type Runner interface {
 type RunState string // "running", "stopped", "failed"
 ```
 
-`harness/systemdRunner.go` implements it by running `systemctl --user` with fixed arguments: `start`, `stop`, or `show --timestamp=unix -p LoadState,ActiveState,InactiveExitTimestamp,InactiveEnterTimestamp,ControlGroup`, each followed by one unit name taken from the harness's config. It runs `exec.Command` directly, never a shell, and nothing from a request becomes an argument; a request names an engine, and the engine's units come from config. That is the "names and verbs, never commands" property in code.
+`harness/systemdRunner.go` implements it by running `systemctl --user` with fixed arguments: `start`, `stop`, or `show --timestamp=unix -p Id,LoadState,CanStart,CanStop,ActiveState,InactiveExitTimestamp,InactiveEnterTimestamp,ControlGroup`, each followed by one unit name taken from the harness's config. It runs `exec.Command` directly, never a shell, and nothing from a request becomes an argument; a request names an engine, and the engine's units come from config. That is the "names and verbs, never commands" property in code.
 
 An engine's units start in the order listed and stop in reverse. Its state is `running` if any unit's `ActiveState` is `active`, `activating`, or `deactivating`; `failed` if none is and any is `failed`; and `stopped` otherwise. Running wins over failed because an engine with a live process is still using its GPU, and claims, enforcement, and conflicts all act on running engines. Its `since` comes from systemd, so a hand-started engine has a true one as well: for a running engine, the latest `InactiveExitTimestamp` among its live units, and otherwise the latest `InactiveEnterTimestamp`. `InactiveExitTimestamp` is when the current run began, and `ActiveEnterTimestamp` is not: for a unit still `activating`, that one still names the previous run. `--timestamp=unix` is there because systemd otherwise prints local time with a zone abbreviation, which Go does not parse reliably. At boot every declared unit is checked with `show`; a `LoadState` of `not-found` is the boot error the spec names. Start and stop run under a two-minute timeout.
 
@@ -142,7 +142,7 @@ type Claim struct {
     Since      time.Time
     GraceUntil *time.Time `dd:"grace_until,+omitempty"`
     By, Note   string
-    Stopped    []string // engines this claim stopped, to start on release
+    Stopped    []string // engines release will start: those this claim stopped, or tried to
     Conflicts  []string // engines running on the GPU while it is held
 }
 ```
@@ -163,7 +163,7 @@ The same handler also listens on a Unix socket, `$XDG_RUNTIME_DIR/llm-gateway/ha
 
 **Releasing.** Release starts exactly the engines in `stopped`, records each start, and removes the claim. An engine that fails to start is reported `failed`, and the claim is still released.
 
-**Enforcing.** A start request is refused with `409`, naming the claim, while any GPU the engine occupies has a claim, pending or held. At harness startup the file is read back: a pending claim whose grace has passed proceeds at once, and its timer is re-armed otherwise. Every engine running on a held claim's GPU is stopped. That is the reboot case, where systemd brings enabled engines back. Between those two points the harness does not police the host.
+**Enforcing.** A start request is refused with `409`, naming the claim, while any GPU the engine occupies has a claim, pending or held. At harness startup the file is read back: a pending claim whose grace has passed proceeds at once, and its timer is re-armed otherwise. Every engine running on a held claim's GPU is stopped. Engines stopped at startup are added to the claim's `stopped` list. That is the reboot case, where systemd brings enabled engines back. Enforcement at startup depends on the harness unit being ordered after the engines' units, and [`harness.md`](../current/harness.md#running-as-a-user-unit) shows how. Between those two points the harness does not police the host.
 
 The deferred multi-GPU case is not handled: a second claim on another GPU of an engine the first claim stopped finds nothing running and records nothing. The spec's Deferred list says so.
 
@@ -205,7 +205,7 @@ type LocalEndpointConfig struct {
 
 `token` and `base_url` expand `${VAR}` as provider fields do. Boot errors, each directed: a harness with an empty or duplicate name; a harness with no token; a harness with both or neither of `base_url` and `zrok_share_token`; `ca_cert` under the rules endpoints already follow (`validateTrust`); an endpoint naming a harness that is not declared; an endpoint with only one of `harness` and `engine`; and an endpoint linked to an engine with no `models`. The single-`base_url` local form takes no `harness` or `engine`; a lab with harnesses names its endpoints.
 
-**A public share with harnesses is refused in `New`, not `LoadConfig`.** The `run` command applies `--zrok` and `--zrok-mode` after loading, so the check sits where the `tls` check already does, after the overrides.
+**A public share with harnesses is refused in `New`, not `LoadConfig`.** The `run` command applies `--zrok` and `--zrok-mode` after loading, so the check sits where the `tls` check already does, after the overrides. It covers a share attached by token as well as one the hub would create: the hub's code assumes a persistent share is private and never asks. `gateway`'s helper from stage 2, which asks zrok for a share's mode (`sdk.GetShareDetail`) and refuses one that is not private, is used here when any harness is configured.
 
 An engine named by an endpoint but unknown to its harness cannot be checked at boot, since the harness may be down. It is reported in the snapshot and logged once when the harness first answers without it, and that endpoint's engine state is `unknown`.
 
@@ -377,7 +377,7 @@ Hostile fixtures throughout: where the spec says the harness or hub never does s
 - **The command at the machine** claims, shows, and releases over the socket.
 
 **Stage 3.**
-- **Config.** An endpoint naming an unknown harness, one with only `engine`, a linked endpoint with no `models`, and a harness with both transports each fail boot; `--zrok-mode public` with a harness configured fails in `New`.
+- **Config.** An endpoint naming an unknown harness, one with only `engine`, a linked endpoint with no `models`, and a harness with both transports each fail boot; `--zrok-mode public` with a harness configured fails in `New`, and so does a share token that names a public share.
 - **Joined states.** The table above, row by row, over a fake harness and stepped probe results. One more case: an endpoint still healthy from an engine's previous run, whose engine reports a newer `since`, is marked unhealthy and reads `loading`; in a pool with another healthy member it gets no request; it turns `ready` only after a probe succeeds.
 - **A held claim keeps a running engine out, hostile.** The fake harness reports a held claim and, on the same GPU, a running engine listed in `conflicts`, behind a healthy endpoint whose backend counts requests. Completions for its model receive the `503` naming the claim, the backend receives nothing, and the engine's joined state is `draining`.
 - **Fail fast, hostile.** A pool whose only member is set out `claimed` answers `503` naming the model and "claimed since", with no request reaching the member's counting backend and no endpoint or person named. A pool with one member out and one unhealthy still makes its one best-effort attempt at the second. A healthy member set out leaves its model not servable in the snapshot when it is the only member, and servable when another healthy member is in rotation.
@@ -396,7 +396,7 @@ Hostile fixtures throughout: where the spec says the harness or hub never does s
 ## Additions Beyond the Spec
 
 - **The harness binds its config strictly,** because a misspelled `gpus` would otherwise mean every GPU.
-- **The harness refuses a public share for itself.**
+- **The harness refuses a public share for itself,** created or attached by token, and the hub's refusal covers an attached share too. Both came from a terminus review against the canon as extended on 2026-12-15.
 - **Other memory is used minus the engines',** so the harness never needs to see other accounts' processes.
 - **The local command goes over a Unix socket** with no token, as the account's own authority.
 - **Engine changes persist in the state file beside claims.**

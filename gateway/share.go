@@ -3,6 +3,7 @@ package gateway
 import (
 	"fmt"
 	"net"
+	"strings"
 
 	"github.com/michaelquigley/df/dl"
 	"github.com/openziti/zrok/v2/environment"
@@ -11,12 +12,21 @@ import (
 )
 
 type zrokShareOps interface {
+	ShareMode(env_core.Root, string) (string, error)
 	CreateShare(env_core.Root, *sdk.ShareRequest) (*sdk.Share, error)
 	NewListener(string, env_core.Root) (net.Listener, error)
 	DeleteShare(env_core.Root, *sdk.Share) error
 }
 
 type sdkZrokShareOps struct{}
+
+func (sdkZrokShareOps) ShareMode(root env_core.Root, token string) (string, error) {
+	detail, err := sdk.GetShareDetail(root, token)
+	if err != nil {
+		return "", err
+	}
+	return detail.ShareMode, nil
+}
 
 func (sdkZrokShareOps) CreateShare(root env_core.Root, request *sdk.ShareRequest) (*sdk.Share, error) {
 	return sdk.CreateShare(root, request)
@@ -101,6 +111,38 @@ func newShare(root env_core.Root, mode string, shareOps zrokShareOps) (*Share, e
 		generated: true,
 		shareOps:  shareOps,
 	}, nil
+}
+
+// RequirePrivateShare asks zrok for the mode of an existing share and returns an
+// error unless it is private. a mode that cannot be read is an error too.
+func RequirePrivateShare(token string) error {
+	root, err := environment.LoadRoot()
+	if err != nil {
+		return fmt.Errorf("failed to load zrok environment: %w", err)
+	}
+
+	if !root.IsEnabled() {
+		return fmt.Errorf("zrok environment is not enabled; run 'zrok enable' first")
+	}
+
+	return requirePrivateShare(root, token, defaultZrokShareOps)
+}
+
+func requirePrivateShare(root env_core.Root, token string, shareOps zrokShareOps) error {
+	mode, err := shareOps.ShareMode(root, token)
+	if err != nil {
+		// the token is part of the url zrok is asked at, and a failed request
+		// quotes its url. the cause is flattened so that it cannot carry it.
+		return fmt.Errorf("failed to read the mode of the persistent zrok share: %s", strings.ReplaceAll(err.Error(), token, "<token>"))
+	}
+	switch mode {
+	case string(sdk.PrivateShareMode):
+		return nil
+	case "":
+		return fmt.Errorf("failed to read the mode of the persistent zrok share: zrok reported none")
+	default:
+		return fmt.Errorf("the persistent zrok share's mode is '%s'; it must be 'private'", mode)
+	}
 }
 
 // NewShareFromToken creates a Share from an existing persistent share token.

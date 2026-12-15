@@ -1,14 +1,23 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"time"
 
 	"github.com/michaelquigley/df/dd"
 	"github.com/openziti/llm-gateway/providers"
+)
+
+const (
+	stateTimeout = 5 * time.Second
+	// VerbTimeout bounds a verb, since the harness answers a release only once
+	// systemd has started its engines.
+	VerbTimeout = 150 * time.Second
 )
 
 type Client struct {
@@ -26,17 +35,42 @@ func NewLocalClient() (*Client, error) {
 			return dialer.DialContext(ctx, "unix", path)
 		},
 	}
-	return &Client{http: &http.Client{Transport: transport, Timeout: 5 * time.Second}}, nil
+	return &Client{http: &http.Client{Transport: transport}}, nil
 }
 
 func (c *Client) State(ctx context.Context) (*State, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://harness"+statePath, nil)
+	return c.do(ctx, stateTimeout, http.MethodGet, statePath, nil)
+}
+
+// Claim claims a GPU and returns the host as the claim left it. a claim that
+// has engines to stop comes back pending.
+func (c *Client) Claim(ctx context.Context, gpu int, request *ClaimRequest) (*State, error) {
+	return c.do(ctx, VerbTimeout, http.MethodPost, fmt.Sprintf("%s%d/claim", gpuPath, gpu), request)
+}
+
+// Release releases a GPU and returns the host once its engines were started.
+func (c *Client) Release(ctx context.Context, gpu int, action *EngineAction) (*State, error) {
+	return c.do(ctx, VerbTimeout, http.MethodPost, fmt.Sprintf("%s%d/release", gpuPath, gpu), action)
+}
+
+func (c *Client) do(ctx context.Context, timeout time.Duration, method, path string, request any) (*State, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var body io.Reader
+	if request != nil {
+		data, err := dd.UnbindJSON(request)
+		if err != nil {
+			return nil, fmt.Errorf("encode harness request: %w", err)
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://harness"+path, body)
 	if err != nil {
 		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("read harness state: %w", err)
+		return nil, fmt.Errorf("reach harness: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
