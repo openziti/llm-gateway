@@ -31,8 +31,9 @@ const (
 // harnessSet is the hub's view of its inference hosts. it polls each host's
 // harness, keeps the last answer, and from that takes endpoints in and out of
 // rotation and reports engines idle to a pending claim. it holds no claim state
-// of its own: everything is worked out again from each answer. nothing on the
-// inference path waits on it.
+// of its own: everything is worked out again from each answer. the one thing it
+// keeps is a plain stop waiting for its engine to drain, which is lost when the
+// hub restarts. nothing on the inference path waits on it.
 type harnessSet struct {
 	catalog *providers.Catalog // nil without a local provider, and then nothing is linked
 	hosts   []*harnessHost     // config order
@@ -48,13 +49,27 @@ type harnessHost struct {
 	client *harness.Client
 	links  []engineLink // endpoint config order
 
+	// one poll at a time, so that an older answer is never kept over a newer.
+	// taken before mu, and held while the harness answers.
+	polling sync.Mutex
+
 	mu       sync.Mutex
 	state    *harness.State // the last answer, never changed once kept; nil before one
 	askedAt  time.Time      // when the poll that brought it was sent
 	polledAt time.Time      // when it arrived
 	down     bool           // the last poll failed
 	missing  map[string]bool
-	reported map[idleKey]time.Time // when each idle report was last answered
+	reported map[idleKey]time.Time  // when each idle report was last answered
+	stops    map[string]*engineStop // plain stops under way, by engine
+}
+
+// engineStop is a plain stop: the hub drains the engine and then asks the
+// harness to stop it.
+type engineStop struct {
+	action   harness.EngineAction
+	until    time.Time   // when the host's grace ends
+	asked    bool        // the harness has been asked
+	finished func(error) // told what came of it
 }
 
 type engineLink struct{ engine, endpoint string }
@@ -112,7 +127,7 @@ func (c *Config) engineLinks(harnessName string) []engineLink {
 
 func (s *harnessSet) add(name string, client *harness.Client, links []engineLink) *harnessHost {
 	h := &harnessHost{name: name, client: client, links: links,
-		missing: make(map[string]bool), reported: make(map[idleKey]time.Time)}
+		missing: make(map[string]bool), reported: make(map[idleKey]time.Time), stops: make(map[string]*engineStop)}
 	s.hosts = append(s.hosts, h)
 	return h
 }
@@ -138,11 +153,18 @@ func (s *harnessSet) start() {
 	}
 	for _, h := range s.hosts {
 		every(harnessPollEvery, s.poll, h)
-		every(harnessReportEvery, s.reportIdle, h)
+		every(harnessReportEvery, s.coordinate, h)
 	}
 }
 
-// close stops both loops of every host. it is safe on a nil set.
+// coordinate does what waits on an engine's requests finishing.
+func (s *harnessSet) coordinate(ctx context.Context, h *harnessHost) {
+	s.endDrains(ctx, h)
+	s.reportIdle(ctx, h)
+}
+
+// close stops both loops of every host, and forgets any stop under way. it is
+// safe on a nil set.
 func (s *harnessSet) close() {
 	if s == nil || s.cancel == nil {
 		return
@@ -154,6 +176,8 @@ func (s *harnessSet) close() {
 // poll asks a harness for its state once and acts on the answer, or on there
 // being none.
 func (s *harnessSet) poll(ctx context.Context, h *harnessHost) {
+	h.polling.Lock()
+	defer h.polling.Unlock()
 	asked := s.now()
 	state, err := h.client.State(ctx)
 	if ctx.Err() != nil {
@@ -205,11 +229,11 @@ func (s *harnessSet) applyLinks(h *harnessHost) {
 		if engine.State == harness.Running && engine.Since != nil {
 			s.catalog.EngineStarted(link.endpoint, *engine.Since)
 		}
-		s.catalog.SetOut(link.endpoint, engineOut(h.state, engine))
+		s.catalog.SetOut(link.endpoint, engineOut(h.state, engine, h.stops[engine.Name] != nil))
 	}
 	endpoints := s.endpoints()
 	for _, link := range h.links {
-		if engine := findEngine(h.state, link.engine); engine != nil && endpointState(h.state, engine, endpoints[link.endpoint]) == engineLoading {
+		if engine := findEngine(h.state, link.engine); engine != nil && endpointState(h.state, engine, h.stops[engine.Name] != nil, endpoints[link.endpoint]) == engineLoading {
 			s.catalog.ProbeNow(link.endpoint)
 		}
 	}
@@ -250,6 +274,61 @@ func (s *harnessSet) reportIdle(ctx context.Context, h *harnessHost) {
 	}
 }
 
+// stopEngine begins a plain stop: the engine's endpoints go out of rotation now,
+// and the harness is asked to stop it once they have nothing in flight, or once
+// the host's grace has passed. finished is told what came of that.
+func (s *harnessSet) stopEngine(h *harnessHost, engine string, action harness.EngineAction, finished func(error)) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.checkEngine(engine); err != nil {
+		return err
+	}
+	grace := time.Duration(h.state.GraceS * float64(time.Second))
+	h.stops[engine] = &engineStop{action: action, until: s.now().Add(grace), finished: finished}
+	s.applyLinks(h)
+	return nil
+}
+
+// endDrains asks the harness to stop each engine whose drain is over. each is
+// asked for on its own, since a stop answers only once systemd has.
+func (s *harnessSet) endDrains(ctx context.Context, h *harnessHost) {
+	for engine, stop := range s.drained(h) {
+		s.running.Go(func() {
+			err := h.client.Stop(ctx, engine, &stop.action)
+			// the endpoints stay out until a poll has shown how the engine was left.
+			s.poll(ctx, h)
+			h.mu.Lock()
+			delete(h.stops, engine)
+			if !h.down {
+				s.applyLinks(h)
+			}
+			h.mu.Unlock()
+			stop.finished(h.verbError(err))
+		})
+	}
+}
+
+// drained returns the stops due now, and marks them asked. an engine with no
+// endpoint has nothing the hub can wait for. while the harness cannot be reached
+// the endpoints are back in rotation, so only the grace ends a drain.
+func (s *harnessSet) drained(h *harnessHost) map[string]*engineStop {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	due := make(map[string]*engineStop)
+	for engine, stop := range h.stops {
+		if !stop.asked && (!h.down && !s.busy(h.endpointsOf(engine)) || !s.now().Before(stop.until)) {
+			stop.asked = true
+			due[engine] = stop
+		}
+	}
+	return due
+}
+
+// busy reports whether any of the endpoints has a request in flight.
+func (s *harnessSet) busy(endpoints []string) bool {
+	return slices.ContainsFunc(endpoints, func(name string) bool { return s.catalog.InFlight(name) > 0 })
+}
+
 // idleEngines returns the reports due to a harness now.
 func (s *harnessSet) idleEngines(h *harnessHost) []idleKey {
 	h.mu.Lock()
@@ -268,12 +347,14 @@ func (s *harnessSet) idleEngines(h *harnessHost) []idleKey {
 			if engine.State != harness.Running || !slices.Contains(engine.GPUs, claim.GPU) || len(endpoints) == 0 {
 				continue
 			}
+			if h.stops[engine.Name] != nil {
+				continue // its own stop is under way
+			}
 			key := idleKey{gpu: claim.GPU, since: claim.Since, engine: engine.Name}
 			pending[key] = true
 			// the poll that showed this claim also took these endpoints out of
 			// rotation, so a count that reaches zero stays there.
-			busy := slices.ContainsFunc(endpoints, func(name string) bool { return s.catalog.InFlight(name) > 0 })
-			if at, sent := h.reported[key]; !busy && (!sent || h.askedAt.After(at)) {
+			if at, sent := h.reported[key]; !s.busy(endpoints) && (!sent || h.askedAt.After(at)) {
 				due = append(due, key)
 			}
 		}
@@ -305,11 +386,11 @@ func findEngine(state *harness.State, name string) *harness.Engine {
 	return nil
 }
 
-// engineOut says whether an engine's endpoints are out of rotation, and why. a
-// held claim on a GPU it occupies overrides the engine's own state: the engine
-// may be running, started by hand or refusing to stop, and is still sent
-// nothing.
-func engineOut(state *harness.State, engine *harness.Engine) *providers.Out {
+// engineOut says whether an engine's endpoints are out of rotation, and why.
+// stopping means that a plain stop of it is under way. a held claim on a GPU it
+// occupies overrides the engine's own state: the engine may be running, started
+// by hand or refusing to stop, and is still sent nothing.
+func engineOut(state *harness.State, engine *harness.Engine, stopping bool) *providers.Out {
 	var claimed, pending *harness.Claim
 	for i := range state.Claims {
 		claim := &state.Claims[i]
@@ -331,7 +412,7 @@ func engineOut(state *harness.State, engine *harness.Engine) *providers.Out {
 		return &providers.Out{Reason: providers.OutFailed}
 	case engine.State != harness.Running:
 		return &providers.Out{Reason: providers.OutStopped}
-	case pending != nil:
+	case pending != nil || stopping:
 		return &providers.Out{Reason: providers.OutDraining}
 	}
 	return nil
@@ -339,11 +420,11 @@ func engineOut(state *harness.State, engine *harness.Engine) *providers.Out {
 
 // endpointState joins an engine's state on its host with the hub's view of one
 // endpoint it stands behind.
-func endpointState(state *harness.State, engine *harness.Engine, ep providers.EndpointState) string {
+func endpointState(state *harness.State, engine *harness.Engine, stopping bool, ep providers.EndpointState) string {
 	switch {
 	case engine.State != harness.Running:
 		return string(engine.State)
-	case engineOut(state, engine) != nil:
+	case engineOut(state, engine, stopping) != nil:
 		return engineDraining
 	case ep.Healthy:
 		return engineReady
@@ -357,10 +438,10 @@ func endpointState(state *harness.State, engine *harness.Engine, ep providers.En
 // engineState is an engine's joined state. one with no endpoint is whatever its
 // runner says. one with several is ready when they all are, and otherwise takes
 // the state of the first that is not.
-func engineState(state *harness.State, engine *harness.Engine, endpoints []providers.EndpointState) string {
+func engineState(state *harness.State, engine *harness.Engine, stopping bool, endpoints []providers.EndpointState) string {
 	joined := string(engine.State)
 	for _, ep := range endpoints {
-		if joined = endpointState(state, engine, ep); joined != engineReady {
+		if joined = endpointState(state, engine, stopping, ep); joined != engineReady {
 			break
 		}
 	}
@@ -371,9 +452,10 @@ func engineState(state *harness.State, engine *harness.Engine, endpoints []provi
 type hostView struct {
 	name     string
 	links    []engineLink
-	state    *harness.State // nil when the harness has never answered
-	polledAt time.Time      // zero then
-	down     bool           // it did not answer last time, or has not been asked yet
+	state    *harness.State  // nil when the harness has never answered
+	stopping map[string]bool // engines with a plain stop under way
+	polledAt time.Time       // zero then
+	down     bool            // it did not answer last time, or has not been asked yet
 }
 
 // read returns every host's view, in config order. it is safe on a nil set.
@@ -384,7 +466,11 @@ func (s *harnessSet) read() []hostView {
 	views := make([]hostView, 0, len(s.hosts))
 	for _, h := range s.hosts {
 		h.mu.Lock()
-		views = append(views, hostView{name: h.name, links: h.links, state: h.state, polledAt: h.polledAt, down: h.down || h.state == nil})
+		stopping := make(map[string]bool, len(h.stops))
+		for engine := range h.stops {
+			stopping[engine] = true
+		}
+		views = append(views, hostView{name: h.name, links: h.links, state: h.state, stopping: stopping, polledAt: h.polledAt, down: h.down || h.state == nil})
 		h.mu.Unlock()
 	}
 	return views

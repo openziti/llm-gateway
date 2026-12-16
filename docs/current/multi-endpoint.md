@@ -78,7 +78,7 @@ A model no endpoint serves is not sent to a local endpoint at all. See [Model Ro
 
 ### Out of Rotation
 
-An endpoint [linked to an engine](configuration.md#inference-hosts) is taken out of rotation while the gateway knows that the engine is stopped, failed, or claimed, or is draining because its GPU has just been claimed. It is sent nothing, whatever its health says, including the best-effort attempt above. Requests already in flight on it are left to finish. It goes back in when its engine is running and its GPU is free.
+An endpoint [linked to an engine](configuration.md#inference-hosts) is taken out of rotation while the gateway knows that the engine is stopped, failed, or claimed, or is draining because its GPU has just been claimed or it is [being stopped](status.md#control). It is sent nothing, whatever its health says, including the best-effort attempt above. Requests already in flight on it are left to finish. It goes back in when its engine is running and its GPU is free.
 
 A held claim keeps the endpoints on its GPU out even when an engine there is running, because a person started it by hand or it would not stop. The gateway sends it nothing and leaves the rest to the person at the machine.
 

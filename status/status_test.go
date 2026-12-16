@@ -81,6 +81,11 @@ func TestWireRoundTrip(t *testing.T) {
 		{"claim", &Claim{GPU: 0, State: "pending", Since: at, GraceUntil: ptr(at), By: ptr("michael"), Note: ptr(""),
 			Stopped: []string{"qwen"}, Conflicts: []string{}},
 			[]string{"by", "conflicts", "gpu", "grace_until", "note", "since", "state", "stopped"}},
+		{"engine request", &EngineRequest{Why: "testing"}, []string{"why"}},
+		{"claim request", &ClaimRequest{Note: "rendering", Grace: "none"}, []string{"grace", "note"}},
+		{"action log", &ActionLog{Actions: []Action{{At: at}}}, []string{"actions"}},
+		{"action", &Action{At: at, By: "michael", Verb: "stop", Target: "box/qwen", Why: "testing", Outcome: "failed", Error: "refused"},
+			[]string{"at", "by", "error", "outcome", "target", "verb", "why"}},
 		{"window with gpus", &Window{BucketS: 60, Endpoints: []Series{}, Models: []Series{}, Refusals: []RefusalBucket{},
 			Recent: []Refusal{}, Health: []Transition{}, GPUs: []GPUSeries{{Name: "box/0", Buckets: []GPUBucket{{Start: at}}}}},
 			[]string{"bucket_s", "endpoints", "gpus", "health", "models", "recent", "refusals"}},
@@ -124,6 +129,7 @@ func TestAbsentMeasurementsAreOmitted(t *testing.T) {
 		{"gpu", &GPU{Index: 0}, []string{"memory_total_mib", "memory_used_mib", "other_mib", "utilization_pct"}},
 		{"engine", &Engine{Name: "qwen"}, []string{"last_change", "since"}},
 		{"claim", &Claim{GPU: 0, Since: at}, []string{"by", "grace_until", "note"}},
+		{"action", &Action{At: at}, []string{"error"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			raw, err := dd.Unbind(tt.value)

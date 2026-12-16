@@ -393,6 +393,65 @@ tracing:
 
 Each request is logged with the model, message count, streaming flag, and each message's role and content. Keep this off in production unless you're actively debugging.
 
+## 9. Controlling an Engine from the Gateway
+
+If a GPU is sometimes wanted for something else, run a [harness](harness.md) on its host, beside the engine. The gateway can then start and stop the engine and claim the GPU from wherever you are.
+
+On the inference host, with the engine running as a systemd user unit, write `harness.yaml`:
+
+```yaml
+listen: "10.0.0.50:8090"
+token: "${HARNESS_TOKEN}"
+engines:
+  - name: qwen
+    gpus: [0]
+    systemd:
+      units: [qwen-engine.service]
+```
+
+```bash
+llm-gateway harness run harness.yaml
+```
+
+In the gateway's config, name the harness, link the engine to its endpoint, and give yourself a `root` key:
+
+```yaml
+harnesses:
+  - name: box-5090
+    base_url: "http://10.0.0.50:8090"
+    token: "${HARNESS_TOKEN}"
+
+providers:
+  local:
+    endpoints:
+      - name: box-5090
+        base_url: "http://10.0.0.50:9000"
+        models: ["qwen3.8-27b"]
+        harness: box-5090
+        engine: qwen
+
+api_keys:
+  enabled: true
+  keys:
+    - name: michael
+      key: "${OWNER_KEY}"
+      level: root
+```
+
+`llm-gateway status` now shows the host, its GPU, and its engine. Claim the GPU, and release it when you are done:
+
+```bash
+curl -X POST http://localhost:8080/gateway/v1/hosts/box-5090/gpus/0/claim \
+  -H "Authorization: Bearer $OWNER_KEY" -d '{"note": "rendering"}'
+
+curl -X POST http://localhost:8080/gateway/v1/hosts/box-5090/gpus/0/release \
+  -H "Authorization: Bearer $OWNER_KEY"
+```
+
+The claim lets requests in flight finish, stops the engine, and keeps it off until the release. Wait for `llm-gateway status` to show the claim `held` before you use the GPU.
+
+See [harness.md](harness.md) for running the harness as a service and claiming from the machine itself, and [status.md](status.md#control) for every control route.
+
 ## Putting It All Together
 
 A full config combining all of the above:
@@ -480,5 +539,7 @@ tracing:
 - [api-keys.md](api-keys.md) -- per-key model and route restrictions
 - [key-sources.md](key-sources.md) -- reloadable YAML and HTTP key sources
 - [multi-endpoint.md](multi-endpoint.md) -- weighted load balancing and failover
+- [harness.md](harness.md) -- engines and GPU claims on an inference host
+- [status.md](status.md) -- what the gateway reports, and control of its hosts
 - [zrok.md](zrok.md) -- overlay networking for sharing and access
 - [metrics.md](metrics.md) -- Prometheus instruments and example queries

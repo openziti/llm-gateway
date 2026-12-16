@@ -44,6 +44,7 @@ type Gateway struct {
 	startedAt        time.Time        // on the handler's clock, for the snapshot's uptime
 	window           *window
 	feed             *requestFeed
+	actions          *actionLog
 	serverTLS        *tls.Config // the local listener's, when tls is configured
 }
 
@@ -71,6 +72,7 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		createAccess: NewAccess,
 		now:          time.Now,
 		feed:         newRequestFeed(),
+		actions:      newActionLog(),
 	}
 	g.window = newWindow(g.clock)
 	g.startedAt = g.clock()

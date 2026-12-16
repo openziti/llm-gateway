@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,8 +54,28 @@ func TestClientOverTheNetworkHandler(t *testing.T) {
 		if state.Claims[0].State != ClaimHeld || state.Engines[0].State != Claimed {
 			t.Errorf("after the idle report: %+v", state)
 		}
+		var refused *StatusError
+		if err := client.Start(t.Context(), "model", &EngineAction{}); !errors.As(err, &refused) || refused.Code != http.StatusConflict || !strings.Contains(refused.API.Message, "gpu 0 is claimed") {
+			t.Errorf("Start() on a claimed GPU = %v, want the harness's 409", err)
+		}
 		if _, err := client.Release(t.Context(), 0, &EngineAction{}); err != nil {
 			t.Fatal(err)
+		}
+
+		if err := client.Stop(t.Context(), "model", &EngineAction{By: "michael", Why: "testing"}); err != nil {
+			t.Fatal(err)
+		}
+		if state, err = client.State(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if engine := state.Engines[0]; engine.State != Stopped || engine.LastChange.Verb != "stop" || engine.LastChange.By != "michael" {
+			t.Errorf("after the stop: %+v", engine)
+		}
+		if err := client.Start(t.Context(), "model", &EngineAction{}); err != nil {
+			t.Error(err)
+		}
+		if err := client.Stop(t.Context(), "model/../model", &EngineAction{}); !errors.As(err, &refused) || refused.Code != http.StatusNotFound {
+			t.Errorf("Stop() of an undeclared name = %v, want a 404", err)
 		}
 	})
 }

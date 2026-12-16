@@ -62,15 +62,17 @@ Permission is checked after semantic routing and aliases resolve to a concrete m
 
 ## Levels
 
-A key carries a level, and the level decides what it may read on the [status surface](status.md). It governs nothing else: `allowed_models` and `allowed_routes` go on governing inference exactly as above, whatever a key's level.
+A key carries a level, and the level decides what it may read and do on the [status surface](status.md). It governs nothing else: `allowed_models` and `allowed_routes` go on governing inference exactly as above, whatever a key's level.
 
 | Level | May use |
 |---|---|
 | `consumer` | inference only. The default, and what every key without a level is. |
 | `read-only` | inference, plus the status snapshot and window. |
-| `root` | inference, the snapshot and window, plus the request feed, which names keys. |
+| `root` | inference, the snapshot and window, plus the request feed and actions log, which name keys, and [control](status.md#control) of the inference hosts. |
 
 A `read-only` key never sees a key name or a per-key number, so someone sharing the gateway's capacity can find out whether a host is up without learning who else is using it.
+
+A `root` key can start and stop every engine and claim and release every GPU on the hosts listed under [`harnesses`](configuration.md#inference-hosts), and its name goes on what it does, in the [actions log](status.md#the-actions-log) and on the host. It can do no more than that to a host: a harness acts only on the engines its own config declares. In the snapshot it also sees who claimed a GPU, the note, and who last started or stopped each engine and why.
 
 ```yaml
 api_keys:
@@ -89,7 +91,7 @@ api_keys:
 
 The cost is that adding, removing, or changing a key above `consumer` means editing the config and restarting the gateway, which also empties the status window and request feed, both held in memory. Elevated keys that reload with the sources are not built; that is an accepted residual of keeping levels out of source records.
 
-With `api_keys` disabled the gateway is open and every caller reads the status surface at `read-only`. The request feed needs keys enabled and a `root` key.
+With `api_keys` disabled the gateway is open and every caller reads the status surface at `read-only`. The request feed, the actions log, and control need keys enabled and a `root` key.
 
 ## Expiry and Revocation
 

@@ -1,6 +1,6 @@
 # Status Surface
 
-The gateway reports what it knows about itself under `/gateway/v1`, beside the OpenAI-compatible `/v1` routes, on the same listeners and behind the same [virtual API keys](api-keys.md). It returns data, not presentation: rendering belongs to whoever reads it.
+The gateway reports what it knows about itself under `/gateway/v1`, beside the OpenAI-compatible `/v1` routes, on the same listeners and behind the same [virtual API keys](api-keys.md). It returns data, not presentation: rendering belongs to whoever reads it. With a `root` key the same surface also [controls](#control) the inference hosts.
 
 Nothing about the `/v1` routes changes. A completion's body does not say which local endpoint served it; root reads that from the request feed.
 
@@ -13,12 +13,14 @@ The surface's first reader is [`llm-gateway status`](#the-status-command).
 | `GET /gateway/v1/snapshot` | `read-only` | the present: endpoints, models, hosted lists, hosts, in-flight requests, uptime |
 | `GET /gateway/v1/window` | `read-only` | the last hour, per endpoint, per model, and per GPU, with refusals and health changes |
 | `GET /gateway/v1/requests?after=<position>&limit=<n>` | `root` | the most recent completed requests, read from a position |
+| `GET /gateway/v1/actions` | `root` | the most recent [control actions](#the-actions-log) |
+| `POST /gateway/v1/hosts/...` | `root` | starts and stops engines, and claims and releases GPUs; see [Control](#control) |
 
-A key below the level a route needs gets `403 permission_error`, and the message names the level the route needs. With `api_keys` disabled the gateway is open and every caller reads at `read-only`, so the snapshot and window are readable and the request feed is not.
+A key below the level a route needs gets `403 permission_error`, and the message names the level the route needs. With `api_keys` disabled the gateway is open and every caller reads at `read-only`, so the snapshot and window are readable, the request feed and actions log are not, and nothing can be controlled.
 
 Errors use the same `APIError` envelope as `/v1`, so every reader handles one error shape. The surface is not OpenAI-shaped otherwise.
 
-Nothing in the snapshot or the window is broken down by key or names one. The snapshot does depend on the key's level in one way: who claimed a GPU and the note they left, and who last started or stopped an engine and why, are included only for `root`. A `read-only` key sees that a GPU is claimed and since when. The window is the same for both. The request feed names keys and is root's alone.
+Nothing in the snapshot or the window is broken down by key or names one. The snapshot does depend on the key's level in one way: who claimed a GPU and the note they left, and who last started or stopped an engine and why, are included only for `root`. A `read-only` key sees that a GPU is claimed and since when. The window is the same for both. The request feed and the actions log name keys and are root's alone.
 
 ## Wire Format
 
@@ -108,7 +110,7 @@ Each engine joins what its harness says with what the gateway knows of the endpo
 | `loading` | running, and its endpoint has not answered since it started |
 | `unresponsive` | running, its endpoint had been answering, and no longer is |
 | `running` | running, with no endpoint for the gateway to ask |
-| `draining` | still running, and being sent no new requests, because its GPU is claimed |
+| `draining` | still running, and being sent no new requests, because its GPU is claimed or it is [being stopped](#control) |
 | `stopped` | not running, and nothing is wrong |
 | `claimed` | stopped because its GPU is claimed, even if its runner says it failed while being stopped |
 | `failed` | its runner reports that it failed |
@@ -157,6 +159,57 @@ GET /gateway/v1/requests?after=3f9a1c07-1042&limit=100
 A position is opaque. With no `after`, the read returns the most recent requests up to `limit`. `limit` defaults to 100, and a larger value is read as 1000. A position that does not parse, or a `limit` that is not a positive integer, is `400 invalid_request_error`.
 
 `gap` is true when requests were missed since the position: the feed is bounded and dropped them, or the gateway restarted since the position was written. The read then starts from the oldest request the feed still holds. When nothing has arrived, `requests` is empty and `next` is the position asked from.
+
+## Control
+
+A `root` key can start and stop the engines on any host in the snapshot, and claim and release its GPUs. The gateway passes each request on to that host's [harness](harness.md), which acts only on what its own config declares.
+
+| Route | Body | Does |
+|---|---|---|
+| `POST /gateway/v1/hosts/{harness}/engines/{engine}/start` | `why` | starts the engine, and probes its endpoints at once |
+| `POST /gateway/v1/hosts/{harness}/engines/{engine}/stop` | `why` | drains the engine, then stops it |
+| `POST /gateway/v1/hosts/{harness}/gpus/{index}/claim` | `note`, `grace` | [claims](harness.md#claims) the GPU |
+| `POST /gateway/v1/hosts/{harness}/gpus/{index}/release` | none | releases it, and starts what the claim stopped |
+
+```bash
+curl -X POST http://localhost:8080/gateway/v1/hosts/box-5090/gpus/0/claim \
+  -H "Authorization: Bearer $OWNER_KEY" -d '{"note": "rendering"}'
+```
+
+The body is a JSON object, and every field in it is optional, as is the body itself. A field the route does not know is refused. `grace` is `host`, the default, for the host's own grace, or `none`. The harness records the key's name as who asked.
+
+A successful request answers `200` with the host as the next snapshot would show it. A start and a release answer once systemd has started the engines, which says nothing about the model being loaded: the engine is `loading` until its endpoint answers. A claim answers as soon as it is made, usually still `pending`.
+
+**A stop drains first.** The engine's endpoints go [out of rotation](multi-endpoint.md#out-of-rotation) at once and the route answers with the engine `draining`. The gateway asks the harness to stop it when the requests in flight on those endpoints have finished, or when the host's `grace_s` has passed, and then any still in flight is cut. How the stop ended is in the [actions log](#the-actions-log). If it failed, an engine that is still running goes back into rotation. An engine with no endpoint is never `draining`: the gateway can't see who is using it, so a stop does not wait out the grace, and it is stopped within a second or so. A stop can't be called off: while one is under way, another stop or a start of that engine is refused with a `409`, so wait for it to end and start the engine again. The gateway keeps the stop in memory only, so one that restarts during the drain forgets it, and the engine runs on until it is asked again.
+
+| Status | When |
+|---|---|
+| `400` | the body is not a JSON object the route understands, or the harness does not know the `grace` |
+| `403` | the key is below `root`, or `api_keys` is disabled |
+| `404` | the gateway does not know the harness, or the harness has not reported that engine or GPU |
+| `409` | a claim refuses the request, and the message names the claim; there is no claim to release; or the engine is being stopped |
+| `500` | the harness could not do it, with what systemd said |
+| `503` | the harness cannot be reached, and the message names it |
+
+A refusal or failure from the harness is passed through with its own status and message. After a `503` for a request that had already been sent, the harness may still have acted on it, so read the snapshot before asking again.
+
+### The Actions Log
+
+`GET /gateway/v1/actions` returns the last 100 control actions in `actions`, oldest first. They are held in memory and lost on restart.
+
+| Field | Meaning |
+|---|---|
+| `at` | when it was asked for |
+| `by` | the name of the key that asked |
+| `verb` | `start`, `stop`, `claim`, or `release` |
+| `target` | `<harness>/<engine>`, or `<harness>/<index>` for a GPU |
+| `why` | the reason given, or a claim's note |
+| `outcome` | `pending` until it ends, then `ok` or `failed`. A stop is `pending` while its engine drains |
+| `error` | why it failed; left out otherwise |
+
+A refused or failed action is logged like any other. One refused with a `403`, or whose body could not be read, is not. An `ok` claim was made; whether it is `held` yet is in the snapshot.
+
+The log covers what went through this gateway. A claim made [at the machine](harness.md#claims) is not in it. It shows in the snapshot for as long as it lasts, with who made it and the note, and the harness writes every request it is given to its own log on the host.
 
 ## The `status` Command
 

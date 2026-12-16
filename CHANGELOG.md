@@ -4,6 +4,8 @@
 
 FEATURE: `llm-gateway harness run` runs alongside local inference engines, starts and stops its declared systemd user units, and reports engine state and NVIDIA GPU use. `llm-gateway harness status` reads the host's state over the local socket. See [docs/current/harness.md](docs/current/harness.md).
 
+FEATURE: A `root` key can operate the inference hosts through the gateway: start an engine, stop one once its requests in flight have finished, and claim or release a GPU, with a log of who did what and how it ended. See [docs/current/status.md](docs/current/status.md#control).
+
 FEATURE: A GPU can be claimed for something other than inference from the machine it is in. `llm-gateway harness claim` stops the engines running on that GPU after a grace period, or at once with `--now`, and keeps them from starting until `llm-gateway harness release` starts them again. See [docs/current/harness.md](docs/current/harness.md#claims).
 
 FEATURE: The gateway can watch its inference hosts. With each host's harness listed under `harnesses` and its engines linked to their endpoints, the status surface and `llm-gateway status` show every host's GPUs, engines, and claims, and tell a stopped, claimed, loading, or failed engine from one that is merely not answering. A GPU claimed at its machine is noticed within a few seconds: new requests stop going to its engines, those in flight finish, and the engines are then stopped without waiting out the grace. A gateway with a harness configured refuses to start on a public zrok share. See [docs/current/configuration.md](docs/current/configuration.md#inference-hosts) and [docs/current/status.md](docs/current/status.md#hosts).

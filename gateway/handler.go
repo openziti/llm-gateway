@@ -22,7 +22,7 @@ func (g *Gateway) newHandler() http.Handler {
 	mux.HandleFunc("GET /v1/models", g.handleModels)
 	mux.HandleFunc("POST /v1/chat/completions", g.handleChatCompletions)
 	mux.HandleFunc("GET /health", g.handleHealth)
-	statusPaths := g.registerStatusRoutes(mux)
+	statusPaths := append(g.registerStatusRoutes(mux), g.registerControlRoutes(mux)...)
 	if g.metricsHandler != nil {
 		mux.Handle("GET /metrics", g.metricsHandler)
 		mux.HandleFunc("/metrics", providers.HandleMethodNotAllowed)

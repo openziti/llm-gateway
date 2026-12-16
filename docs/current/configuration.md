@@ -67,7 +67,7 @@ agora:                    # optional: serve/dial over the Agora overlay
     workgroup_ids: []
   # see docs/agora.md for the full block (integration_file, api_endpoint, etc.)
 
-harnesses:                # optional: inference hosts whose engines the gateway watches
+harnesses:                # optional: inference hosts whose engines the gateway watches and controls
   - name: box-5090
     base_url: "http://10.0.0.50:8090"
     token: "${BOX_5090_HARNESS_TOKEN}"
@@ -99,7 +99,7 @@ The gateway serves over every enabled transport at once. The local TCP `listen` 
 
 `tls` serves the local listener over `https` with the named PEM certificate and key. It applies to that listener only: the zrok and Agora listeners are already encrypted, and both ends identified, by their overlay. `tls` with no local listener opened fails startup, as do a `cert` without a `key` or the reverse, and a file that cannot be read.
 
-An inline key's `level` is `consumer` (the default), `read-only`, or `root`, and decides what it may read on the [status surface](status.md); any other value fails startup. Only inline keys carry a level. With `api_keys.enabled: false` the block is inert: levels and restrictions on its keys are ignored, and every caller reads at `read-only`. See [Virtual API Keys](api-keys.md#levels).
+An inline key's `level` is `consumer` (the default), `read-only`, or `root`, and decides what it may read and do on the [status surface](status.md); any other value fails startup. Only inline keys carry a level. With `api_keys.enabled: false` the block is inert: levels and restrictions on its keys are ignored, and every caller reads at `read-only`. See [Virtual API Keys](api-keys.md#levels).
 
 See [Virtual API Keys](api-keys.md) for authentication, restrictions, and levels, and [Key Sources](key-sources.md) for the complete source, record, refresh, and staleness contract.
 

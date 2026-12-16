@@ -398,6 +398,8 @@ func TestEveryStatusTimeIsUTC(t *testing.T) {
 	g.harnesses = &harnessSet{catalog: g.catalog, now: g.clock, sample: g.window.recordGPU}
 	g.harnesses.poll(t.Context(), g.harnesses.add("box", harness.NewClient(f.URL, testHarnessToken, &http.Client{Timeout: 5 * time.Second}), qwenLink))
 
+	postControl(t, g, "/gateway/v1/hosts/box/gpus/1/release", "sk-owner", ``)
+
 	found := make(map[string]bool)
 	var walk func(path string, value any)
 	walk = func(path string, value any) {
@@ -419,11 +421,11 @@ func TestEveryStatusTimeIsUTC(t *testing.T) {
 			}
 		}
 	}
-	for _, route := range []string{statusSnapshotPath, statusWindowPath, statusRequestsPath} {
+	for _, route := range []string{statusSnapshotPath, statusWindowPath, statusRequestsPath, controlActionsPath} {
 		walk(strings.TrimPrefix(route, "/gateway/v1/"), wireBody(t, getStatus(t, g, route, "sk-owner")))
 	}
 	want := []string{
-		"requests.requests.at", "snapshot.endpoints.probed_at", "snapshot.hosted.fetched_at", "snapshot.hosts.claims.grace_until",
+		"actions.actions.at", "requests.requests.at", "snapshot.endpoints.probed_at", "snapshot.hosted.fetched_at", "snapshot.hosts.claims.grace_until",
 		"snapshot.hosts.claims.since", "snapshot.hosts.engines.last_change.when", "snapshot.hosts.engines.since",
 		"snapshot.hosts.polled_at", "snapshot.started_at", "window.endpoints.buckets.start", "window.gpus.buckets.start",
 		"window.health.at", "window.models.buckets.start", "window.recent.at", "window.refusals.start",

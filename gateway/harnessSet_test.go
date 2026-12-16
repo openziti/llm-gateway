@@ -26,13 +26,16 @@ import (
 const testHarnessToken = "harness-token"
 
 // fakeHarness plays a host's harness: it answers with the state a test gives
-// it, and an idle report stops the engines named, as the real one does.
+// it, and an idle report stops the engines named, as the real one does. so do a
+// start, a stop, a claim, and a release, unless the test has them fail.
 type fakeHarness struct {
 	*httptest.Server
 	mu     sync.Mutex
 	state  harness.State
 	idle   []harness.IdleReport
 	ignore bool          // accept an idle report and stop nothing
+	verbs  []string      // every other verb it was given, with who asked and why
+	fail   string        // refuse every other verb with a 500 saying this
 	hang   chan struct{} // while set, every request waits on it
 }
 
@@ -74,11 +77,72 @@ func newFakeHarness(t *testing.T, state harness.State) *fakeHarness {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			if r.Method != http.MethodPost || !f.verb(t, w, r) {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			}
 		}
 	}))
 	t.Cleanup(f.Close)
 	return f
+}
+
+// verb answers a start or stop of qwen, or a claim or release of gpu 0. the
+// caller holds mu.
+func (f *fakeHarness) verb(t *testing.T, w http.ResponseWriter, r *http.Request) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Error(err)
+	}
+	var action harness.EngineAction
+	var claim harness.ClaimRequest
+	path := strings.TrimPrefix(r.URL.Path, "/harness/v1/")
+	if path == "gpus/0/claim" {
+		err = dd.BindJSON(&claim, body, dd.Strict())
+		action = harness.EngineAction{By: claim.By, Why: claim.Note}
+	} else {
+		err = dd.BindJSON(&action, body, dd.Strict())
+	}
+	if err != nil {
+		t.Errorf("%s: %v", path, err)
+	}
+	f.verbs = append(f.verbs, strings.TrimSpace(path+" by "+action.By+" "+action.Why))
+	if f.fail != "" {
+		providers.WriteError(w, providers.ErrProviderError(f.fail), http.StatusInternalServerError)
+		return true
+	}
+	now := time.Now()
+	set := func(state harness.RunState) {
+		f.state.Engines = slices.Clone(f.state.Engines)
+		f.state.Engines[0].State, f.state.Engines[0].Since = state, &now
+	}
+	switch path {
+	case "engines/qwen/start":
+		if len(f.state.Claims) > 0 {
+			providers.WriteError(w, providers.NewAPIError("gpu 0 is claimed by \"alice\" since noon", providers.ErrorTypeInvalidRequest), http.StatusConflict)
+			return true
+		}
+		set(harness.Running)
+		w.WriteHeader(http.StatusNoContent)
+	case "engines/qwen/stop":
+		set(harness.Stopped)
+		w.WriteHeader(http.StatusNoContent)
+	case "gpus/0/claim":
+		f.state.Claims = []harness.Claim{{GPU: 0, State: harness.ClaimPending, Since: now, By: claim.By, Note: claim.Note}}
+		dd.UnbindJSONWriter(f.state, w)
+	case "gpus/0/release":
+		f.state.Claims = nil
+		set(harness.Running)
+		dd.UnbindJSONWriter(f.state, w)
+	default:
+		return false
+	}
+	return true
+}
+
+func (f *fakeHarness) given() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.verbs)
 }
 
 // stop claims the named engines, and holds the claims once none is running.

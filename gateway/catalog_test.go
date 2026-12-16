@@ -232,7 +232,7 @@ func catalogGateway(t *testing.T, hosted map[providers.ProviderType]providers.Pr
 			l.Close()
 		}
 	})
-	return &Gateway{cfg: &Config{}, providers: hosted, hostedLists: lists, catalog: catalog, router: providers.NewRouter(catalog, lists), window: history, feed: newRequestFeed()}
+	return &Gateway{cfg: &Config{}, providers: hosted, hostedLists: lists, catalog: catalog, router: providers.NewRouter(catalog, lists), window: history, feed: newRequestFeed(), actions: newActionLog()}
 }
 
 func postCompletion(t *testing.T, g *Gateway, model string, stream bool) *httptest.ResponseRecorder {

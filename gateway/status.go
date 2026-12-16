@@ -223,7 +223,7 @@ func mapEngine(view hostView, engine *harness.Engine, byName map[string]provider
 		ep := byName[link.endpoint]
 		state := engineUnknown
 		if !view.down {
-			state = endpointState(view.state, engine, ep)
+			state = endpointState(view.state, engine, view.stopping[engine.Name], ep)
 		}
 		linked[link.endpoint] = linkedEndpoint{engine: view.name + "/" + engine.Name, state: state}
 		out.Endpoints = append(out.Endpoints, link.endpoint)
@@ -232,7 +232,7 @@ func mapEngine(view hostView, engine *harness.Engine, byName map[string]provider
 	if view.down {
 		return out
 	}
-	out.State, out.Since = engineState(view.state, engine, endpoints), utc(engine.Since)
+	out.State, out.Since = engineState(view.state, engine, view.stopping[engine.Name], endpoints), utc(engine.Since)
 	if change := engine.LastChange; change != nil && level >= keys.LevelRoot {
 		out.LastChange = &status.Change{When: change.When.UTC(), Verb: change.Verb, By: change.By, Why: change.Why}
 	}

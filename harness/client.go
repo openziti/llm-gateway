@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 
 const (
 	stateTimeout = 5 * time.Second
-	// VerbTimeout bounds a verb, since the harness answers a release only once
-	// systemd has started its engines.
+	// VerbTimeout bounds a verb, since the harness answers one only once systemd
+	// has started or stopped the engines.
 	VerbTimeout = 150 * time.Second
 )
 
@@ -49,6 +50,18 @@ func NewLocalClient() (*Client, error) {
 
 func (c *Client) State(ctx context.Context) (*State, error) {
 	return c.do(ctx, stateTimeout, http.MethodGet, statePath, nil)
+}
+
+// Start starts an engine, and returns once its runner has.
+func (c *Client) Start(ctx context.Context, engine string, action *EngineAction) error {
+	_, err := c.do(ctx, VerbTimeout, http.MethodPost, enginePath+url.PathEscape(engine)+"/start", action)
+	return err
+}
+
+// Stop stops an engine now, and returns once its runner has.
+func (c *Client) Stop(ctx context.Context, engine string, action *EngineAction) error {
+	_, err := c.do(ctx, VerbTimeout, http.MethodPost, enginePath+url.PathEscape(engine)+"/stop", action)
+	return err
 }
 
 // Claim claims a GPU and returns the host as the claim left it. a claim that
@@ -97,10 +110,11 @@ func (c *Client) do(ctx context.Context, timeout time.Duration, method, path str
 		return nil, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		if envelope, err := dd.NewJSONReader[providers.ErrorResponse](resp.Body); err == nil && envelope.Error.Message != "" {
-			return nil, fmt.Errorf("harness answered HTTP %d: %s", resp.StatusCode, envelope.Error.Message)
+		answer := &StatusError{Code: resp.StatusCode}
+		if envelope, err := dd.NewJSONReader[providers.ErrorResponse](resp.Body); err == nil {
+			answer.API = envelope.Error
 		}
-		return nil, fmt.Errorf("harness answered HTTP %d", resp.StatusCode)
+		return nil, answer
 	}
 	state, err := dd.NewJSONReader[State](resp.Body)
 	if err != nil {

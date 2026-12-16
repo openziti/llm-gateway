@@ -2,8 +2,8 @@ package keys
 
 import "fmt"
 
-// Level is what a key may read beyond inference. it governs only the status
-// surface; allowed_models and allowed_routes go on governing inference.
+// Level is what a key may do beyond inference. it governs only the status
+// surface, control included; allowed_models and allowed_routes go on governing inference.
 type Level int
 
 const (
@@ -13,7 +13,8 @@ const (
 	// LevelReadOnly may also read the status snapshot and window.
 	LevelReadOnly
 	// LevelRoot may also read the request feed, and who claimed a GPU or
-	// started and stopped an engine.
+	// started and stopped an engine, and may start and stop engines and claim
+	// GPUs.
 	LevelRoot
 )
 
