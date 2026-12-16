@@ -69,6 +69,7 @@ type Access struct {
 	root       env_core.Root
 	access     *sdk.Access
 	label      string
+	token      string
 	shareToken string
 	httpClient *http.Client
 	transport  *http.Transport
@@ -90,6 +91,28 @@ func NewAccess(label, shareToken string) (*Access, error) {
 	}
 
 	return newAccess(root, label, shareToken, defaultAccessOps, defaultContextFactory)
+}
+
+// DeleteAccess deletes an access's registration at zrok from its two tokens
+// alone, for one left behind by a process that could not delete its own.
+func DeleteAccess(accessToken, shareToken string) error {
+	root, err := environment.LoadRoot()
+	if err != nil {
+		return fmt.Errorf("failed to load zrok environment: %w", err)
+	}
+
+	if !root.IsEnabled() {
+		return fmt.Errorf("zrok environment is not enabled; run 'zrok2 enable' first")
+	}
+
+	return deleteAccess(root, accessToken, shareToken, defaultAccessOps)
+}
+
+func deleteAccess(root env_core.Root, accessToken, shareToken string, accessOps zrokAccessOps) error {
+	if err := accessOps.DeleteAccess(root, &sdk.Access{Token: accessToken, ShareToken: shareToken}); err != nil {
+		return fmt.Errorf("failed to delete access: %w", err)
+	}
+	return nil
 }
 
 func newAccess(root env_core.Root, label, shareToken string, accessOps zrokAccessOps, ctxFactory zitiContextFactory) (*Access, error) {
@@ -115,6 +138,7 @@ func newAccess(root env_core.Root, label, shareToken string, accessOps zrokAcces
 		root:       root,
 		access:     acc,
 		label:      label,
+		token:      acc.Token,
 		shareToken: shareToken,
 		zitiCtx:    zitiCtx,
 		accessOps:  accessOps,
@@ -127,10 +151,13 @@ func newAccess(root env_core.Root, label, shareToken string, accessOps zrokAcces
 
 // createHTTPClient creates an http.Client that routes through the zrok overlay.
 func (a *Access) createHTTPClient() (*http.Client, *http.Transport) {
+	// the dialer keeps its own reference, since Close clears the field and a
+	// request's dial can still be running then.
+	zitiCtx := a.zitiCtx
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			// ignore network and addr, dial the share token directly through zrok
-			return a.zitiCtx.DialWithOptions(a.shareToken, &ziti.DialOptions{ConnectTimeout: 30 * time.Second})
+			return zitiCtx.DialWithOptions(a.shareToken, &ziti.DialOptions{ConnectTimeout: 30 * time.Second})
 		},
 	}
 	return &http.Client{Transport: transport}, transport
@@ -139,6 +166,16 @@ func (a *Access) createHTTPClient() (*http.Client, *http.Transport) {
 // HTTPClient returns the http.Client that routes through zrok.
 func (a *Access) HTTPClient() *http.Client {
 	return a.httpClient
+}
+
+// Token returns the token zrok gave this access's own registration.
+func (a *Access) Token() string {
+	return a.token
+}
+
+// ShareToken returns the token of the share the access was made for.
+func (a *Access) ShareToken() string {
+	return a.shareToken
 }
 
 // Close terminates the zrok access.

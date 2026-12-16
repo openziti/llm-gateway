@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/openziti/sdk-golang/ziti"
 	"github.com/openziti/sdk-golang/ziti/edge"
 	"github.com/openziti/zrok/v2/environment/env_core"
+	"github.com/openziti/zrok/v2/rest_client_zrok/share"
 	"github.com/openziti/zrok/v2/sdk/golang/sdk"
 )
 
@@ -318,4 +320,51 @@ func TestAccessLifecycleLogsLabelWithoutShareToken(t *testing.T) {
 		!strings.Contains(output, "cleanup failed") {
 		t.Fatalf("failed access lifecycle logs = %q", output)
 	}
+}
+
+func TestAccessKeepsItsTokensAfterClose(t *testing.T) {
+	access, err := newAccess(nil, "test", "share-token", &fakeAccessOps{}, &fakeContextFactory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := access.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if access.Token() != "frontend-token" || access.ShareToken() != "share-token" {
+		t.Fatalf("tokens = %q, %q", access.Token(), access.ShareToken())
+	}
+}
+
+func TestDeleteAccessNeedsOnlyTheTokens(t *testing.T) {
+	ops := &fakeAccessOps{}
+	if err := deleteAccess(nil, "left-behind", "its-share", ops); err != nil {
+		t.Fatal(err)
+	}
+	if ops.deleted != 1 || ops.lastAccess.Token != "left-behind" || ops.lastAccess.ShareToken != "its-share" {
+		t.Fatalf("deleted %d, last %+v", ops.deleted, ops.lastAccess)
+	}
+
+	// the answer stays recognizable, so a caller can tell one already gone.
+	ops.deleteErr = share.NewUnaccessNotFound()
+	var gone *share.UnaccessNotFound
+	if err := deleteAccess(nil, "left-behind", "its-share", ops); !errors.As(err, &gone) {
+		t.Fatalf("error = %v, want zrok's 404", err)
+	}
+}
+
+// a request's dial can still be running when its access is closed.
+func TestAccessDialAfterCloseDoesNotPanic(t *testing.T) {
+	access, err := newAccess(nil, "test", "share-token", &fakeAccessOps{}, &fakeContextFactory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := access.HTTPClient().Transport.(*http.Transport)
+	if err := access.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := transport.DialContext(context.Background(), "tcp", "hub:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
 }

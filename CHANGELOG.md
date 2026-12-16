@@ -26,6 +26,8 @@ FEATURE: The gateway reports its own state under `/gateway/v1`: a snapshot of ev
 
 FEATURE: Any valid key can ask the gateway what it is. `GET /gateway/v1/whoami` answers with the key's name, its level, the models it may use, local and hosted, and the gateway's version, so a client needn't find any of that out by being refused. See [docs/current/status.md](docs/current/status.md#who-am-i).
 
+FEATURE: New desktop client, `llm-gateway-desktop`, puts a lab's models on `localhost`, so an assistant needs only a local address and a key of its own. It reaches the gateway over a private zrok share or a URL, and reconnects by itself after a sleep, a change of network, or a gateway restart. It builds from `desktop/` and runs from a terminal with `serve` for now. See [docs/current/desktop-client.md](docs/current/desktop-client.md).
+
 FEATURE: New `llm-gateway status` command prints what a running gateway knows -- endpoints and their health, models and their pools, the last fifteen minutes per model, recent refusals, and with a root key the latest requests -- or, with `--json`, the status surface's own responses. The key comes from `LLM_GATEWAY_KEY` or `--key`. See [docs/current/status.md](docs/current/status.md#the-status-command).
 
 FEATURE: The gateway can serve its local listener over `https` with a top-level `tls: {cert, key}`, and anywhere it accepts a `base_url` -- the hosted providers, local endpoints, and HTTP key sources -- `ca_cert` names the certificate authority to trust, for a lab's own certificates. `llm-gateway status --ca-cert` reaches such a gateway. See [docs/current/configuration.md](docs/current/configuration.md#trusting-a-certificate-authority).

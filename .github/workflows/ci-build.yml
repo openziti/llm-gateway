@@ -27,7 +27,7 @@ jobs:
         run: go install ./...
 
       - name: test
-        run: go test ./...
+        run: make test
 
       - name: solve GOBIN
         id: solve_go_bin
