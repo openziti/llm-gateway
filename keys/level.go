@@ -7,8 +7,8 @@ import "fmt"
 type Level int
 
 const (
-	// LevelConsumer is the zero value: inference only. every record that does
-	// not come from the gateway's own config is a consumer.
+	// LevelConsumer is the zero value: inference, and asking what the key is.
+	// every record that does not come from the gateway's own config is a consumer.
 	LevelConsumer Level = iota
 	// LevelReadOnly may also read the status snapshot and window.
 	LevelReadOnly

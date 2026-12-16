@@ -31,6 +31,8 @@ func TestWireRoundTrip(t *testing.T) {
 			Name: "box", State: "unhealthy", ProbedAt: ptr(at), ProbeS: ptr(0.25), ModelsSource: "declared",
 			Models: []string{"m"}, Mismatch: &Mismatch{Missing: []string{"m"}, Extra: []string{"n"}},
 		}, []string{"mismatch", "models", "models_source", "name", "probe_s", "probed_at", "state"}},
+		{"who am i", &WhoAmI{Name: "alice", Level: "consumer", Models: []string{"m"}, Version: "v1.2.3", Hash: "abc1234"},
+			[]string{"hash", "level", "models", "name", "version"}},
 		{"mismatch", &Mismatch{Missing: []string{"m"}, Extra: []string{"n"}}, []string{"extra", "missing"}},
 		{"model", &Model{ID: "m", Pool: []string{"a", "b"}, Servable: true}, []string{"id", "pool", "servable"}},
 		{"hosted", &Hosted{Provider: "anthropic", State: "available", FetchedAt: ptr(at), Models: 9},

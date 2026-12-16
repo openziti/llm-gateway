@@ -55,9 +55,10 @@ type ZrokConfig struct {
 }
 
 type ZrokShareConfig struct {
-	Enabled bool
-	Mode    string // public or private (default: private)
-	Token   string // existing persistent share token (private shares only)
+	Enabled      bool
+	Mode         string   // public or private (default: private)
+	Token        string   // existing persistent share token (private shares only)
+	AccessGrants []string // zrok accounts that may access a share the gateway creates
 }
 
 type ProvidersConfig struct {
@@ -482,6 +483,18 @@ func (c *Config) refusePublicShare(requirePrivate func(token string) error) erro
 		if err := requirePrivate(token); err != nil {
 			return fmt.Errorf("zrok.share.token, with harnesses configured: %w", err)
 		}
+	}
+	return nil
+}
+
+// validateAccessGrants refuses access_grants beside a share token. the gateway
+// did not create that share and cannot grant anyone access to it.
+func (c *Config) validateAccessGrants() error {
+	if c.Zrok == nil || c.Zrok.Share == nil || !c.Zrok.Share.Enabled {
+		return nil
+	}
+	if c.Zrok.Share.Token != "" && len(c.Zrok.Share.AccessGrants) > 0 {
+		return fmt.Errorf("zrok.share.access_grants cannot be used with zrok.share.token; grant access to an existing share with 'zrok2 modify share'")
 	}
 	return nil
 }

@@ -86,7 +86,7 @@ func NewAccess(label, shareToken string) (*Access, error) {
 	}
 
 	if !root.IsEnabled() {
-		return nil, fmt.Errorf("zrok environment is not enabled; run 'zrok enable' first")
+		return nil, fmt.Errorf("zrok environment is not enabled; run 'zrok2 enable' first")
 	}
 
 	return newAccess(root, label, shareToken, defaultAccessOps, defaultContextFactory)

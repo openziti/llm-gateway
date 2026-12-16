@@ -96,7 +96,7 @@ func runHarness(cmd *cobra.Command, args []string) error {
 			}
 			share, err = gateway.NewShareFromToken(token)
 		} else {
-			share, err = gateway.NewShare(cfg.Zrok.Share.Mode)
+			share, err = gateway.NewShare(cfg.Zrok.Share.Mode, nil)
 		}
 		if err != nil {
 			return fmt.Errorf("serve harness via zrok: %w", err)

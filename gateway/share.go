@@ -52,22 +52,23 @@ type Share struct {
 	shareOps  zrokShareOps
 }
 
-// NewShare creates a zrok share with the specified mode.
+// NewShare creates a closed zrok share with the specified mode.
 // mode can be "public", "private", or empty (defaults to "private").
-func NewShare(mode string) (*Share, error) {
+// accessGrants names the zrok accounts, beyond the share's own, that may access it.
+func NewShare(mode string, accessGrants []string) (*Share, error) {
 	root, err := environment.LoadRoot()
 	if err != nil {
 		return nil, fmt.Errorf("failed to load zrok environment: %w", err)
 	}
 
 	if !root.IsEnabled() {
-		return nil, fmt.Errorf("zrok environment is not enabled; run 'zrok enable' first")
+		return nil, fmt.Errorf("zrok environment is not enabled; run 'zrok2 enable' first")
 	}
 
-	return newShare(root, mode, defaultZrokShareOps)
+	return newShare(root, mode, accessGrants, defaultZrokShareOps)
 }
 
-func newShare(root env_core.Root, mode string, shareOps zrokShareOps) (*Share, error) {
+func newShare(root env_core.Root, mode string, accessGrants []string, shareOps zrokShareOps) (*Share, error) {
 	var shareMode sdk.ShareMode
 	switch mode {
 	case "", "private":
@@ -83,7 +84,8 @@ func newShare(root env_core.Root, mode string, shareOps zrokShareOps) (*Share, e
 	shareReq := &sdk.ShareRequest{
 		BackendMode:    sdk.ProxyBackendMode,
 		ShareMode:      shareMode,
-		PermissionMode: sdk.OpenPermissionMode,
+		PermissionMode: sdk.ClosedPermissionMode,
+		AccessGrants:   accessGrants,
 	}
 
 	shr, err := shareOps.CreateShare(root, shareReq)
@@ -122,7 +124,7 @@ func RequirePrivateShare(token string) error {
 	}
 
 	if !root.IsEnabled() {
-		return fmt.Errorf("zrok environment is not enabled; run 'zrok enable' first")
+		return fmt.Errorf("zrok environment is not enabled; run 'zrok2 enable' first")
 	}
 
 	return requirePrivateShare(root, token, defaultZrokShareOps)
@@ -155,7 +157,7 @@ func NewShareFromToken(token string) (*Share, error) {
 	}
 
 	if !root.IsEnabled() {
-		return nil, fmt.Errorf("zrok environment is not enabled; run 'zrok enable' first")
+		return nil, fmt.Errorf("zrok environment is not enabled; run 'zrok2 enable' first")
 	}
 
 	return newShareFromToken(root, token, defaultZrokShareOps)

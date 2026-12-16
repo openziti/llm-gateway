@@ -114,6 +114,67 @@ func TestStatusGates(t *testing.T) {
 	})
 }
 
+func TestWhoAmI(t *testing.T) {
+	version, hash := build.Version, build.Hash
+	build.Version, build.Hash = "v9.8.7", "abc1234"
+	t.Cleanup(func() { build.Version, build.Hash = version, hash })
+
+	hosted := map[providers.ProviderType]providers.Provider{
+		providers.ProviderOpenAI:    &failingProvider{t: t, models: hostedListing("gpt-4o", "gpt-5")},
+		providers.ProviderAnthropic: &failingProvider{t: t, models: hostedListing("claude-x")},
+	}
+	endpoints := []providers.EndpointOption{
+		{Name: "down", BaseURL: deadURL(t), Models: []string{"llama3"}}, // not servable, and still the key's to use
+		{Name: "spare", BaseURL: deadURL(t), Models: []string{"qwen3"}},
+	}
+	all := []string{"llama3", "qwen3", "gpt-4o", "gpt-5", "claude-x"}
+	g := withKeys(t, catalogGateway(t, hosted, endpoints...),
+		keys.EntryConfig{Name: "guest", Key: "sk-guest", AllowedModels: []string{"llama*", "gpt-4o"}},
+		keys.EntryConfig{Name: "nobody", Key: "sk-nobody", AllowedModels: []string{"no-such-model"}},
+		keys.EntryConfig{Name: "watcher", Key: "sk-reader", Level: "read-only"},
+		keys.EntryConfig{Name: "michael", Key: "sk-owner", Level: "root"},
+	)
+	open := catalogGateway(t, hosted, endpoints...)
+
+	for _, tt := range []struct {
+		name string
+		g    *Gateway
+		key  string
+		want status.WhoAmI
+	}{
+		{"restricted consumer", g, "sk-guest", status.WhoAmI{Name: "guest", Level: "consumer", Models: []string{"llama3", "gpt-4o"}}},
+		{"consumer allowed nothing", g, "sk-nobody", status.WhoAmI{Name: "nobody", Level: "consumer", Models: []string{}}},
+		{"read-only", g, "sk-reader", status.WhoAmI{Name: "watcher", Level: "read-only", Models: all}},
+		{"root", g, "sk-owner", status.WhoAmI{Name: "michael", Level: "root", Models: all}},
+		{"keys disabled", open, "", status.WhoAmI{Level: "read-only", Models: all}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rr := getStatus(t, tt.g, statusWhoAmIPath, tt.key)
+			if models, ok := wireBody(t, rr)["models"].([]any); !ok {
+				t.Errorf("models = %v on the wire, want a list", models)
+			}
+			var got status.WhoAmI
+			if err := dd.BindJSON(&got, rr.Body.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			tt.want.Version, tt.want.Hash = "v9.8.7", "abc1234"
+			slices.Sort(got.Models)
+			slices.Sort(tt.want.Models)
+			if got.Name != tt.want.Name || got.Level != tt.want.Level || !slices.Equal(got.Models, tt.want.Models) ||
+				got.Version != tt.want.Version || got.Hash != tt.want.Hash {
+				t.Errorf("whoami = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+
+	for _, key := range []string{"", "sk-unknown"} {
+		assertRefusal(t, getStatus(t, g, statusWhoAmIPath, key), http.StatusUnauthorized, providers.ErrorTypeAuthentication)
+	}
+	rr := httptest.NewRecorder()
+	open.newHandler().ServeHTTP(rr, httptest.NewRequest(http.MethodPost, statusWhoAmIPath, nil))
+	assertRefusal(t, rr, http.StatusMethodNotAllowed, providers.ErrorTypeInvalidRequest)
+}
+
 // a key's name reaches the hub's history through its traffic, so a read-only
 // body that carried it anywhere would fail here. the feed, root's alone,
 // carries it, which is what shows the fixture has something to leak.

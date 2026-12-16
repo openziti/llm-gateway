@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 
 type fakeZrokShareOps struct {
 	createdToken string
+	created      []*sdk.ShareRequest
 	listenerErr  error
 	listener     *fakeShareListener
 	deleted      int
@@ -24,7 +26,8 @@ func (f *fakeZrokShareOps) ShareMode(env_core.Root, string) (string, error) {
 	return f.mode, f.modeErr
 }
 
-func (f *fakeZrokShareOps) CreateShare(env_core.Root, *sdk.ShareRequest) (*sdk.Share, error) {
+func (f *fakeZrokShareOps) CreateShare(_ env_core.Root, request *sdk.ShareRequest) (*sdk.Share, error) {
+	f.created = append(f.created, request)
 	return &sdk.Share{Token: f.createdToken}, nil
 }
 
@@ -79,6 +82,9 @@ func TestPersistentShareLifecycleRedactsSuppliedToken(t *testing.T) {
 	output := logs.String()
 	if strings.Contains(output, token) || !strings.Contains(output, "persistent zrok share") {
 		t.Fatalf("persistent share lifecycle logs = %q", output)
+	}
+	if len(ops.created) != 0 {
+		t.Fatalf("a share attached by token asked zrok to create %d shares", len(ops.created))
 	}
 	if ops.listener.closed != 1 {
 		t.Fatalf("listener closes = %d, want 1", ops.listener.closed)
@@ -135,7 +141,7 @@ func TestGeneratedShareTokenRemainsOperatorOutput(t *testing.T) {
 	const token = "generated-share-token-sentinel"
 	ops := &fakeZrokShareOps{createdToken: token}
 
-	share, err := newShare(nil, "private", ops)
+	share, err := newShare(nil, "private", nil, ops)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,5 +154,55 @@ func TestGeneratedShareTokenRemainsOperatorOutput(t *testing.T) {
 	}
 	if output := logs.String(); !strings.Contains(output, token) {
 		t.Fatalf("generated share token missing from operator output: %q", output)
+	}
+}
+
+func TestCreatedSharesAreClosed(t *testing.T) {
+	grants := []string{"colleague@example.com", "friend@example.com"}
+	for _, test := range []struct {
+		mode   string
+		want   sdk.ShareMode
+		grants []string
+	}{
+		{"", sdk.PrivateShareMode, grants},
+		{"private", sdk.PrivateShareMode, grants},
+		{"public", sdk.PublicShareMode, grants},
+		{"private", sdk.PrivateShareMode, nil},
+	} {
+		ops := &fakeZrokShareOps{createdToken: "token"}
+		if _, err := newShare(nil, test.mode, test.grants, ops); err != nil {
+			t.Fatal(err)
+		}
+		if len(ops.created) != 1 {
+			t.Fatalf("mode %q made %d create requests, want 1", test.mode, len(ops.created))
+		}
+		got := ops.created[0]
+		if got.ShareMode != test.want || got.PermissionMode != sdk.ClosedPermissionMode || !slices.Equal(got.AccessGrants, test.grants) {
+			t.Errorf("mode %q asked for a %s share, %s, granting %v; want %s, closed, granting %v",
+				test.mode, got.ShareMode, got.PermissionMode, got.AccessGrants, test.want, test.grants)
+		}
+	}
+}
+
+func TestAccessGrantsFromConfig(t *testing.T) {
+	// no zrok environment here, so nothing in this test can reach the real
+	// service.
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := LoadConfig(writeTestConfig(t, "zrok:\n  share:\n    enabled: true\n    access_grants: [colleague@example.com]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if grants := cfg.Zrok.Share.AccessGrants; !slices.Equal(grants, []string{"colleague@example.com"}) {
+		t.Fatalf("access grants = %v", grants)
+	}
+	g, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.cleanup()
+
+	cfg.Zrok.Share.Token = "persistent"
+	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "zrok.share.access_grants cannot be used with zrok.share.token") {
+		t.Fatalf("New() with access_grants beside a token = %v", err)
 	}
 }

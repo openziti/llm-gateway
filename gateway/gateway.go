@@ -96,6 +96,9 @@ func New(cfg *Config) (_ *Gateway, err error) {
 	}
 
 	// --zrok and --zrok-mode are applied by now too.
+	if err = cfg.validateAccessGrants(); err != nil {
+		return nil, err
+	}
 	if err = cfg.refusePublicShare(RequirePrivateShare); err != nil {
 		return nil, err
 	}
@@ -469,7 +472,7 @@ func (g *Gateway) Run() error {
 			}
 			share, err = NewShareFromToken(g.cfg.Zrok.Share.Token)
 		} else {
-			share, err = NewShare(g.cfg.Zrok.Share.Mode)
+			share, err = NewShare(g.cfg.Zrok.Share.Mode, g.cfg.Zrok.Share.AccessGrants)
 		}
 		if err != nil {
 			return err

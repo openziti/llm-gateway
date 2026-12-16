@@ -66,7 +66,7 @@ A key carries a level, and the level decides what it may read and do on the [sta
 
 | Level | May use |
 |---|---|
-| `consumer` | inference only. The default, and what every key without a level is. |
+| `consumer` | inference, and [asking what the key is](status.md#who-am-i). The default, and what every key without a level is. |
 | `read-only` | inference, plus the status snapshot and window. |
 | `root` | inference, the snapshot and window, plus the request feed and actions log, which name keys, and [control](status.md#control) of the inference hosts. |
 
@@ -115,7 +115,7 @@ flowchart TD
     restrictions -- yes --> handlers
 ```
 
-`/health` and `/metrics` remain unauthenticated. The status routes under `/gateway/v1` are authenticated like `/v1`, and each then checks the key's [level](#levels).
+`/health` and `/metrics` remain unauthenticated. The status routes under `/gateway/v1` are authenticated like `/v1`, and each but `whoami` then checks the key's [level](#levels).
 
 `/metrics` staying open is an accepted gap. It is off unless `metrics.enabled` is set, but with the exporter on, anyone who can reach the gateway can read its per-key counters, a guest included. It is not closed by a level because the levels are a ladder, and a scraper wants per-key numbers without the root level's other reach, which the ladder doesn't express. Expose `/metrics` only where its readers may see key names.
 

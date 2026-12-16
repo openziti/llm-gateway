@@ -56,6 +56,7 @@ zrok:                     # optional: expose the gateway via zrok
     enabled: false
     mode: private         # public or private (default: private)
     token: ""             # existing persistent share token (private only)
+    access_grants: []     # zrok accounts to let in to a share the gateway creates
 
 agora:                    # optional: serve/dial over the Agora overlay
   enabled: false
@@ -96,6 +97,8 @@ api_keys:                 # optional: virtual-key authentication and reloadable 
 ```
 
 The gateway serves over every enabled transport at once. The local TCP `listen` is **opt-in or fallback**: it starts when `listen` is explicitly set, or as the fallback when no overlay serves (neither `zrok.share.enabled` nor `agora.serve.enabled`). Omit `listen` with an overlay serve enabled to stay private-only -- no plaintext local port is opened.
+
+A zrok share the gateway creates is closed: only the gateway's own zrok account and the accounts listed by email in `access_grants` can access it. A share attached by `token` keeps the grants it was created with, and `access_grants` beside a `token` fails startup. See [Zrok Integration](zrok.md#ephemeral-shares).
 
 `tls` serves the local listener over `https` with the named PEM certificate and key. It applies to that listener only: the zrok and Agora listeners are already encrypted, and both ends identified, by their overlay. `tls` with no local listener opened fails startup, as do a `cert` without a `key` or the reverse, and a file that cannot be read.
 

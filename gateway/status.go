@@ -23,6 +23,7 @@ const (
 	statusSnapshotPath = "/gateway/v1/snapshot"
 	statusWindowPath   = "/gateway/v1/window"
 	statusRequestsPath = "/gateway/v1/requests"
+	statusWhoAmIPath   = "/gateway/v1/whoami"
 
 	requestPageDefault = 100
 	requestPageMax     = 1000
@@ -32,7 +33,8 @@ func (g *Gateway) registerStatusRoutes(mux *http.ServeMux) []string {
 	mux.HandleFunc("GET "+statusSnapshotPath, g.gated(keys.LevelReadOnly, g.handleSnapshot))
 	mux.HandleFunc("GET "+statusWindowPath, g.gated(keys.LevelReadOnly, g.handleWindow))
 	mux.HandleFunc("GET "+statusRequestsPath, g.gated(keys.LevelRoot, g.handleRequests))
-	return []string{statusSnapshotPath, statusWindowPath, statusRequestsPath}
+	mux.HandleFunc("GET "+statusWhoAmIPath, g.handleWhoAmI) // any valid key
+	return []string{statusSnapshotPath, statusWindowPath, statusRequestsPath, statusWhoAmIPath}
 }
 
 // statusLevel is the level a status request reads at. with keys disabled the
@@ -95,6 +97,27 @@ func (g *Gateway) handleRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeStatus(w, mapRequestPage(page))
+}
+
+// handleWhoAmI tells a key its level and the models it may use, so a client
+// need not find either out by being refused.
+func (g *Gateway) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
+	out := status.WhoAmI{
+		Level:   g.statusLevel(r).String(),
+		Models:  []string{},
+		Version: build.Version,
+		Hash:    build.Hash,
+	}
+	record := keys.FromContext(r.Context())
+	if record != nil {
+		out.Name = record.Name
+	}
+	for _, m := range g.router.Models() {
+		if record == nil || record.AllowsModel(m.ID) {
+			out.Models = append(out.Models, m.ID)
+		}
+	}
+	writeStatus(w, out)
 }
 
 // utc converts an optional time. the mapping below puts every time the status

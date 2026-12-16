@@ -10,13 +10,14 @@ The surface's first reader is [`llm-gateway status`](#the-status-command).
 
 | Route | Needs | Returns |
 |---|---|---|
+| `GET /gateway/v1/whoami` | any valid key | the key's name, level, and [models](#who-am-i), and the gateway's version |
 | `GET /gateway/v1/snapshot` | `read-only` | the present: endpoints, models, hosted lists, hosts, in-flight requests, uptime |
 | `GET /gateway/v1/window` | `read-only` | the last hour, per endpoint, per model, and per GPU, with refusals and health changes |
 | `GET /gateway/v1/requests?after=<position>&limit=<n>` | `root` | the most recent completed requests, read from a position |
 | `GET /gateway/v1/actions` | `root` | the most recent [control actions](#the-actions-log) |
 | `POST /gateway/v1/hosts/...` | `root` | starts and stops engines, and claims and releases GPUs; see [Control](#control) |
 
-A key below the level a route needs gets `403 permission_error`, and the message names the level the route needs. With `api_keys` disabled the gateway is open and every caller reads at `read-only`, so the snapshot and window are readable, the request feed and actions log are not, and nothing can be controlled.
+A key below the level a route needs gets `403 permission_error`, and the message names the level the route needs. With `api_keys` disabled the gateway is open and every caller reads at `read-only`, so `whoami`, the snapshot, and the window are readable, the request feed and actions log are not, and nothing can be controlled.
 
 Errors use the same `APIError` envelope as `/v1`, so every reader handles one error shape. The surface is not OpenAI-shaped otherwise.
 
@@ -27,6 +28,24 @@ Nothing in the snapshot or the window is broken down by key or names one. The sn
 Bodies are JSON with snake-case field names. Times are RFC 3339 in UTC, and durations are float seconds in fields ending `_s`. A measurement that was not taken is left out of the body rather than written as zero. A reader should ignore fields it does not recognise, since a newer gateway may add them.
 
 The Go types are in the `status` package, which imports nothing from the gateway, so a reader can decode them without the gateway's dependencies.
+
+## Who Am I
+
+Any valid key may ask what it is, a `consumer` included, so a client need not find its level or its models by being refused.
+
+```json
+{
+  "name": "guest",
+  "level": "consumer",
+  "models": ["qwen3.8-27b"],
+  "version": "v0.2.0",
+  "hash": "94a7157"
+}
+```
+
+`models` is every model the key may use: the local catalog's, servable or not, and those on the hosted lists the gateway holds, kept to the key's [`allowed_models`](api-keys.md#model-restrictions). It leaves out `auto`, which is not a model but a request for [semantic routing](semantic-routing.md) to choose one. `/v1/models` is not filtered by key.
+
+`version` and `hash` are the gateway's release and the commit it was built from, and both are empty in a developer build. With `api_keys` disabled, `name` is empty, `level` is `read-only`, and every model is listed.
 
 ## The Snapshot
 

@@ -355,7 +355,7 @@ providers:
 
 This works for any provider and can be mixed with direct HTTP in multi-endpoint configs.
 
-The host machine must have a zrok environment enabled (`zrok enable`). See [zrok.md](zrok.md) for persistent shares and more details.
+The host machine must have a zrok environment enabled (`zrok2 enable <accountToken>`). See [zrok.md](zrok.md) for persistent shares and more details.
 
 ## 8. Metrics and Tracing
 
