@@ -1,10 +1,10 @@
 # Local Inference: The Desktop Client
 
-*Third spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](../current/status.md) and [the harness](../current/harness.md). Its work order will be `local-inference-client-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael in the design session, and none remains.*
+*Third spec of the [local inference](roadmap/local-inference.md) epic, built on [the hub](../current/status.md) and [the harness](../current/harness.md). Its work order is `local-inference-client-work-order.md`. Every call that was marked **(proposed)** in its first draft has since been ruled on by Michael in the design session, and none remains.*
 
 ## What This Is
 
-The hub spec taught the gateway to know its lab, and the harness spec let its owner operate it. Both stop at the hub's door. This spec is what a person installs to come through that door from wherever they are.
+The hub taught the gateway to know its lab, and the harness let its owner operate it. Both stop at the hub's door. This spec is what a person installs to come through that door from wherever they are.
 
 The client is a small desktop program that lives in the system tray. It does two things. It makes the lab's models appear on `localhost`, so an assistant on the same machine is given a local address and a key, as it would be for any API, and never learns about overlays. And it opens a window onto the hub: what is running where, what the traffic has been doing, and, for the owner, the controls.
 
@@ -27,7 +27,7 @@ What the thin shape gives up is a place to put opt-in hosted fallback. That stay
 ```mermaid
 flowchart LR
     A[assistant] -->|"localhost, its own key"| D
-    W[window] -->|"loopback, cookie"| S
+    W[window] -->|"loopback"| S
     subgraph client["tray daemon"]
         D[local door]
         S[window's server]
@@ -43,9 +43,9 @@ The daemon holds two listeners, and they are separate on purpose.
 
 The *local door* is what the assistant talks to. It sits on a fixed port so an assistant is configured once, it holds no key of its own, and it carries inference and nothing else.
 
-The *window's server* is what the window talks to. It serves the client's own pages and carries status and control. It requires a cookie that only the client's windows hold.
+The *window's server* is what the window talks to. It serves the client's own pages and carries status and control, with the client's key behind it.
 
-The split follows from the cookie. An assistant cannot present one, so the door it uses cannot be the one that carries control.
+The split follows from the key. The door adds none, and the window's server acts with the client's, so the one an assistant uses cannot be the one that carries control. It is also the seam a stronger protection for the window's server fits behind, when the client has one.
 
 Closing the window does not close the door. Quitting from the tray does.
 
@@ -122,7 +122,7 @@ The window takes the level of the client's key and shows what that level may see
 
 What an assistant may do is decided by the key the assistant carries, which need not be the client's. An owner can keep root in the client for control and give their assistants a consumer key.
 
-The client does not decide any of this. It asks the hub what its key is, and it draws whatever the hub sends. The hub leaves out what a level may not see, as the hub and harness specs already require, so a read-only window has no names in it because none arrived. Hiding a control is presentation. The hub's refusal is the gate.
+The client does not decide any of this. It asks the hub what its key is, and it draws whatever the hub sends. The hub leaves out what a level may not see, as the [status surface](../current/status.md) already does, so a read-only window has no names in it because none arrived. Hiding a control is presentation. The hub's refusal is the gate.
 
 The same holds for restrictions. The client never works out for itself which models a key may use. The hub tells it.
 
@@ -142,7 +142,7 @@ For root, the request feed is how the walk-through's third step is seen: each re
 
 ## Operating
 
-Control exists in the window only for a root key. It is the harness spec's control, offered where it can be seen.
+Control exists in the window only for a root key. It is the hub's [control](../current/status.md#control), offered where it can be seen.
 
 An engine can be started or stopped from its row. A stop shows the engine draining, then stopped.
 
@@ -158,7 +158,7 @@ The tray carries no controls. Its menu is fixed when the daemon starts, and a la
 
 The client's key never leaves the daemon. The page does not hold it, and it is never put on a request that came in through the door.
 
-The window's server requires the cookie on every request. That closes it to a page in the user's browser, which can reach a loopback port and cannot have the cookie, and to another account on the same machine. Getting a secret into the window is something only `dfw` can do, so this is an addition to `dfw`.
+The window's server makes the same two refusals the door does, of requests not addressed to it on localhost and of requests a browser makes for a page from somewhere else. That closes it to a page in the user's browser. It does not close it to another account, or another program, on the same machine: either can reach the port, and so can act with the client's key, which for an owner is root. That gap is known and accepted for now. An earlier draft closed it with a cookie that only `dfw` could place in the window. Michael set that aside on 2026-12-16 to build on `dfw` as it stands, since a port to its successor, `dfx2`, is expected and brings its own protection for a UI's backend. Before the client is released or publicized, either `dfw` is shored up or the port is made.
 
 The local door lends no key. A request goes to the hub with the key it arrived with, so anything that can reach the door, another account on the same machine included, still needs a key of its own that the hub accepts.
 
@@ -195,10 +195,6 @@ Three things. Two are on the status surface, and the third is on its door.
 **A request feed that can be read from a position.** A poller has to be able to ask for what is new since it last asked, so that it neither misses a request nor shows one twice. That holds for what the hub still has. When the position asked from is gone, because the bounded feed dropped it or the hub restarted, the hub answers from the oldest request it holds and says there was a gap. How a position is written is the work order's.
 
 **Closed shares of its own.** Every zrok share the gateway creates for itself is made in closed permission mode, public or private, as zrok's own commands make them. Today it asks for open, so anyone on the zrok service who learns an ephemeral share's token can reach the door, with the key as the only gate. The share's config gains a list of accounts to grant. Without one a closed share answers only its owner's account, and an ephemeral share's token does not live long enough to be granted by hand. Nothing turns a share open again. A share the gateway attaches to by token was not made by the gateway and is left as its creator made it.
-
-## What dfw Gains
-
-An optional cookie shared between a window and the server it is pointed at. `dfw` makes the secret, places it in the window, and itself refuses a request that arrives without it. It is carded in `dfw`'s own roadmap as *window cookie*, and its spec is drawn there as `docs/future/window-cookie.md`. The client depends on it, and nothing else here asks anything of `dfw`.
 
 ## What Changes for Existing Deployments
 
@@ -240,22 +236,22 @@ Five things this design leans on have been read about and not tried. The work or
 
 **A mistyped key.** An assistant is given a key with a character missing. The hub's refusal comes back through the door as it would from any API, and the door's own list shows the request and how it ended.
 
-**A page tries the door.** A web page open in the laptop's browser sends a completion to the local door's port. The door sees a request made on behalf of a page from somewhere else and refuses it. The same page trying the window's server has no cookie and is refused there too.
+**A page tries the door.** A web page open in the laptop's browser sends a completion to the local door's port. The door sees a request made on behalf of a page from somewhere else and refuses it. The same page trying the window's server is refused there the same way.
 
 **A newer hub.** The hub is upgraded and an engine now reports a state the client has never heard of. The window shows the state by the name the hub gave it, and a line saying the hub is newer than the client.
 
-**A control that was never offered.** A guest crafts a claim request by hand. The local door does not carry it. The window's server will not take it without the cookie. Sent straight to the hub with the guest's key, it is refused. The client hid the control, and the hub is what stopped it.
+**A control that was never offered.** A guest crafts a claim request by hand. The local door does not carry it. Sent to the window's server, it is relayed with the guest's own key, and the hub refuses it. Sent straight to the hub with that key, it is refused the same. The client hid the control, and the hub is what stopped it.
 
 ## Seam Census
 
 Each line is a boundary, the call, why, and what would reopen it.
 
-- **The local door and the window's server.** Separate. The assistant's door carries inference only and holds no key, and status and control ride a listener that requires the cookie. Nothing foreseeable reopens this.
+- **The local door and the window's server.** Separate. The assistant's door carries inference only and holds no key, and status and control ride a second listener that acts with the client's key and refuses a browser's cross-site requests. Reopen when the window's server is protected from the rest of the machine, which may change where the split sits.
 - **The door and credentials.** The door adds none. A caller's key passes through, and the hub is the only thing that judges it. An earlier draft attached the client's key, which let anything that could reach the door spend it. Reopen only as something the user turns on for a machine they alone use.
 - **Level, and who enforces it.** The hub, alone. The client asks what it is and draws what it is sent. A client-side check that something relied on would be a second gate that can disagree with the first.
-- **Status data and its rendering.** Separate, as the hub spec has it, and extended here: the daemon relays the hub's data unreshaped and the page draws it. The daemon formats nothing, and adds no layer of transformation of its own. Reopen if the page needs something no single hub response holds.
-- **The page and everything behind the daemon.** Separate. The page knows nothing of zrok, the hub's address, or the key. It talks to the window's server and to nothing else. The window's server is a second gateway-native surface, so the boundary statement the hub spec asks of `openai-front-door` covers it too.
-- **The transport to the hub.** One seam with one overlay built. zrok is carried in the HTTP client's transport and never in a URL, as `overlay-in-the-transport` already requires of the gateway. A URL is also accepted, in the hand-written settings file only, for a hub on the same network and for testing without an overlay. An `https` URL can name the authority to trust, by the hub spec's rule for the whole binary. Raw ziti joins here when its spec is drawn.
+- **Status data and its rendering.** Separate, as on the hub's status surface, and extended here: the daemon relays the hub's data unreshaped and the page draws it. The daemon formats nothing, and adds no layer of transformation of its own. Reopen if the page needs something no single hub response holds.
+- **The page and everything behind the daemon.** Separate. The page knows nothing of zrok, the hub's address, or the key. It talks to the window's server and to nothing else. The window's server is a second gateway-native surface, so the boundary `openai-front-door` draws for the hub's own surfaces covers it too.
+- **The transport to the hub.** One seam with one overlay built. zrok is carried in the HTTP client's transport and never in a URL, as `overlay-in-the-transport` already requires of the gateway. A URL is also accepted, in the hand-written settings file only, for a hub on the same network and for testing without an overlay. An `https` URL can name the authority to trust, by the gateway's one TLS rule ([configuration](../current/configuration.md)). Raw ziti joins here when its spec is drawn.
 - **Interpreting what passes through the door.** Not done. The door frames a stream so that it can end one honestly, which is what `stream-integrity` asks, and it reads nothing else. Reopen with hosted fallback, which has to understand a request.
 - **OpenAI wire types.** One copy. The door's own errors use the gateway's types and helpers, as `openai-front-door` requires of every OpenAI-shaped surface in the repository.
 - **Client and hub versions.** Loose. `/gateway/v1` is the contract, and the client tolerates what it does not recognize. Reopen when a hub change cannot be made compatibly, which is what a second version of the prefix is for.
@@ -265,11 +261,12 @@ Each line is a boundary, the call, why, and what would reopen it.
 
 ## Deferred (and Why)
 
+- **Protecting the window's server from the same machine.** Another account or program on the machine can reach it and act with the client's key. Closing that needs something the window alone can present, which `dfw` cannot place today and `dfx2` is expected to. It gates release: before the client is released or publicized, `dfw` is shored up or the client moves to `dfx2`.
 - **macOS.** `dfw` is furthest along on Linux and Windows, and a macOS application needs a signed bundle.
 - **Installers, signing, and updating itself.** `dfw` ships no packaging, and each of these is its own piece of work on each platform. Until then the client is an archive the user unpacks, with `desktop integrate` to give it a launcher. They are the first thing to do before the client goes to guests in numbers.
 - **The operating system's keychain.** The key is kept in a file only the account can read, which is how zrok keeps its own account token. A keychain would be stronger, and it is separate work on each platform.
 - **One invitation instead of a token and a key.** A single thing to paste would be kinder. It needs a format, and care about where a string holding a credential ends up.
-- **Handing out keys from the window.** The owner still adds keys in the hub's config or its key source. The harness spec defers control of the hub's own state until the hub has a store, and this waits with it.
+- **Handing out keys from the window.** The owner still adds keys in the hub's config or its key source. Control of the hub's own state is deferred on the epic card until the hub has a store, and this waits with it.
 - **A door on the network.** The door is loopback only, to start. Serving other devices through one laptop would lend this machine's grant on the share to that network, and it is not what a dongle for one system is for.
 - **An assistant that needs no key.** The door could attach the client's key for a caller that brings none, so an assistant needs only an address. That was the first design. It was reversed because it lets anything that reaches the door spend that key, and it could come back only as something the user turns on for a machine they alone use.
 - **Browser-based assistants.** A page calling the door from a browser needs cross-origin permission the door does not give.
@@ -279,4 +276,4 @@ Each line is a boundary, the call, why, and what would reopen it.
 - **Controls in the tray, and desktop notifications.** The tray's menu is fixed at startup. A notification when a claim completes would be pleasant and proves nothing.
 - **Several hubs.** One client, one hub, until someone needs two.
 - **Raw ziti.** Its own spec, last.
-- **Engine logs.** Deferred in the harness spec. The window would be their natural reader.
+- **Engine logs.** Carded as *engine logs through the harness*. The window would be their natural reader.
