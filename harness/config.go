@@ -86,14 +86,8 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
-	if c.Token == "" {
-		return fmt.Errorf("harness token is required")
-	}
-	// no request could carry one of these: http trims a header's trailing
-	// whitespace and forbids control characters in it.
-	if strings.TrimRight(c.Token, " \t") != c.Token ||
-		strings.ContainsFunc(c.Token, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
-		return fmt.Errorf("harness token ends in whitespace or contains a control character")
+	if err := ValidateToken(c.Token); err != nil {
+		return err
 	}
 	if c.Grace != nil && *c.Grace < 0 {
 		return fmt.Errorf("grace %s is negative", *c.Grace)
@@ -137,6 +131,20 @@ func (c *Config) validate() error {
 				return fmt.Errorf("engine %q: invalid systemd unit %q", engine.Name, unit)
 			}
 		}
+	}
+	return nil
+}
+
+// ValidateToken refuses a harness token that is missing, or that no request
+// could carry: http trims a header's trailing whitespace and forbids control
+// characters in it. the hub holds its copy of the token to the same rule.
+func ValidateToken(token string) error {
+	if token == "" {
+		return fmt.Errorf("harness token is required")
+	}
+	if strings.TrimRight(token, " \t") != token ||
+		strings.ContainsFunc(token, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+		return fmt.Errorf("harness token ends in whitespace or contains a control character")
 	}
 	return nil
 }

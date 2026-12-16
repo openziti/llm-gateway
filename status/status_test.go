@@ -61,6 +61,31 @@ func TestWireRoundTrip(t *testing.T) {
 		}, []string{"at", "completion_id", "completion_tokens", "duration_s", "endpoint", "error_type", "key",
 			"model", "prompt_tokens", "provider", "run", "seq", "streaming", "tokens_per_s", "total_tokens",
 			"ttft_s", "usage_reported"}},
+		{"snapshot with hosts", &Snapshot{StartedAt: at, Endpoints: []Endpoint{}, Models: []Model{}, Hosted: []Hosted{},
+			Hosts: []Host{{Name: "box", GPUs: []GPU{}, Engines: []Engine{}, Claims: []Claim{}}}},
+			[]string{"boot", "endpoints", "hosted", "hosts", "in_flight", "models", "started_at", "uptime_s", "version"}},
+		{"linked endpoint", &Endpoint{Name: "box", State: "loading", Engine: "box/qwen", Models: []string{"m"}},
+			[]string{"engine", "models", "models_source", "name", "state"}},
+		{"host", &Host{
+			Name: "box", Reachable: true, PolledAt: ptr(at), GraceS: ptr(120.0),
+			GPUs: []GPU{{Index: 0}}, Engines: []Engine{{Name: "qwen", GPUs: []int{0}, Endpoints: []string{"box"}}},
+			Claims: []Claim{{GPU: 0, Since: at, Stopped: []string{}, Conflicts: []string{}}},
+		}, []string{"claims", "engines", "gpus", "grace_s", "name", "polled_at", "reachable"}},
+		{"gpu", &GPU{Index: 1, UUID: "GPU-1", Name: "fake", MemoryUsedMiB: ptr(int64(1)), MemoryTotalMiB: ptr(int64(3)),
+			OtherMiB: ptr(int64(0)), UtilizationPct: ptr(0.0)},
+			[]string{"index", "memory_total_mib", "memory_used_mib", "name", "other_mib", "utilization_pct", "uuid"}},
+		{"engine", &Engine{Name: "qwen", GPUs: []int{0}, State: "ready", Since: ptr(at), Endpoints: []string{"box"},
+			LastChange: &Change{When: at, Verb: "start", By: "michael", Why: "testing"}},
+			[]string{"endpoints", "gpus", "last_change", "name", "since", "state"}},
+		{"change", &Change{When: at, Verb: "start", By: "michael", Why: "testing"}, []string{"by", "verb", "when", "why"}},
+		{"claim", &Claim{GPU: 0, State: "pending", Since: at, GraceUntil: ptr(at), By: ptr("michael"), Note: ptr(""),
+			Stopped: []string{"qwen"}, Conflicts: []string{}},
+			[]string{"by", "conflicts", "gpu", "grace_until", "note", "since", "state", "stopped"}},
+		{"window with gpus", &Window{BucketS: 60, Endpoints: []Series{}, Models: []Series{}, Refusals: []RefusalBucket{},
+			Recent: []Refusal{}, Health: []Transition{}, GPUs: []GPUSeries{{Name: "box/0", Buckets: []GPUBucket{{Start: at}}}}},
+			[]string{"bucket_s", "endpoints", "gpus", "health", "models", "recent", "refusals"}},
+		{"gpu bucket", &GPUBucket{Start: at, Samples: 2, UtilizationSum: 50, MemoryUsedSum: 9, OtherSum: 4},
+			[]string{"memory_used_sum", "other_sum", "samples", "start", "utilization_sum"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			raw, err := dd.Unbind(tt.value)
@@ -95,6 +120,10 @@ func TestAbsentMeasurementsAreOmitted(t *testing.T) {
 		{"request", &Request{Seq: 1, At: at}, []string{"completion_tokens", "prompt_tokens", "tokens_per_s", "total_tokens", "ttft_s"}},
 		{"endpoint", &Endpoint{Name: "box"}, []string{"mismatch", "probe_s", "probed_at"}},
 		{"hosted", &Hosted{Provider: "openai", State: "unavailable"}, []string{"fetched_at"}},
+		{"host", &Host{Name: "box"}, []string{"grace_s", "polled_at"}},
+		{"gpu", &GPU{Index: 0}, []string{"memory_total_mib", "memory_used_mib", "other_mib", "utilization_pct"}},
+		{"engine", &Engine{Name: "qwen"}, []string{"last_change", "since"}},
+		{"claim", &Claim{GPU: 0, Since: at}, []string{"by", "grace_until", "note"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			raw, err := dd.Unbind(tt.value)

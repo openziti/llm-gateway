@@ -12,12 +12,16 @@ type Snapshot struct {
 	Endpoints []Endpoint
 	Models    []Model
 	Hosted    []Hosted
+	Hosts     []Host `dd:"hosts,+omitempty"` // in config order; absent with no harness configured
 }
 
-// Endpoint is one local endpoint, in config order.
+// Endpoint is one local endpoint, in config order. one linked to an engine
+// takes the engine's state, unless that is "unknown", and is otherwise "healthy"
+// or "unhealthy".
 type Endpoint struct {
 	Name         string
-	State        string     // "healthy" or "unhealthy"; the harness adds more
+	State        string
+	Engine       string     `dd:"engine,+omitempty"` // "<harness>/<engine>", when linked
 	ProbedAt     *time.Time `dd:"probed_at,+omitempty"`
 	ProbeS       *float64   `dd:"probe_s,+omitempty"`
 	ModelsSource string     // "declared" or "discovered"
@@ -35,7 +39,7 @@ type Mismatch struct {
 type Model struct {
 	ID       string
 	Pool     []string // endpoint names
-	Servable bool     // some member is healthy
+	Servable bool     // some member is healthy and in rotation
 }
 
 // Hosted is one configured hosted provider's model list.

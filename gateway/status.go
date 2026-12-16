@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/michaelquigley/df/dd"
 	"github.com/michaelquigley/df/dl"
 	"github.com/openziti/llm-gateway/build"
+	"github.com/openziti/llm-gateway/harness"
 	"github.com/openziti/llm-gateway/keys"
 	"github.com/openziti/llm-gateway/providers"
 	"github.com/openziti/llm-gateway/status"
@@ -68,8 +70,8 @@ func writeStatus(w http.ResponseWriter, body any) {
 	}
 }
 
-func (g *Gateway) handleSnapshot(w http.ResponseWriter, _ *http.Request) {
-	writeStatus(w, g.snapshot())
+func (g *Gateway) handleSnapshot(w http.ResponseWriter, r *http.Request) {
+	writeStatus(w, g.snapshot(g.statusLevel(r)))
 }
 
 func (g *Gateway) handleWindow(w http.ResponseWriter, _ *http.Request) {
@@ -95,27 +97,47 @@ func (g *Gateway) handleRequests(w http.ResponseWriter, r *http.Request) {
 	writeStatus(w, mapRequestPage(page))
 }
 
-// snapshot maps the catalog, the hosted lists, and the gateway's own counters
-// into the present tense. nothing in it is broken down by key.
-func (g *Gateway) snapshot() status.Snapshot {
+// utc converts an optional time. the mapping below puts every time the status
+// surface sends into utc, so nothing that keeps one has to care for its zone.
+func utc(at *time.Time) *time.Time {
+	if at == nil {
+		return nil
+	}
+	converted := at.UTC()
+	return &converted
+}
+
+// snapshot maps the catalog, the hosted lists, the hosts, and the gateway's own
+// counters into the present tense. nothing in it is broken down by key. what
+// names a person on a host is left out below root.
+func (g *Gateway) snapshot(level keys.Level) status.Snapshot {
 	now := g.clock()
 	s := status.Snapshot{
 		Version:   build.String(),
 		Boot:      g.feed.boot,
-		StartedAt: g.startedAt,
+		StartedAt: g.startedAt.UTC(),
 		UptimeS:   now.Sub(g.startedAt).Seconds(),
 		InFlight:  g.inFlight.Load(),
 	}
-	for _, ep := range g.endpointStates() {
+	endpoints := g.endpointStates()
+	hosts, linked := mapHosts(g.harnesses.read(), endpoints, level)
+	s.Hosts = hosts
+	for _, ep := range endpoints {
 		out := status.Endpoint{
 			Name:         ep.Name,
 			State:        healthState(ep.Healthy),
 			ModelsSource: "discovered",
 			Models:       ep.Models,
 		}
+		if link, ok := linked[ep.Name]; ok {
+			out.Engine = link.engine
+			if link.state != engineUnknown {
+				out.State = link.state
+			}
+		}
 		if !ep.ProbedAt.IsZero() {
-			probedAt, took := ep.ProbedAt, ep.ProbeTook.Seconds()
-			out.ProbedAt, out.ProbeS = &probedAt, &took
+			took := ep.ProbeTook.Seconds()
+			out.ProbedAt, out.ProbeS = utc(&ep.ProbedAt), &took
 		}
 		if ep.Declared {
 			out.ModelsSource = "declared"
@@ -134,12 +156,98 @@ func (g *Gateway) snapshot() status.Snapshot {
 		state := l.State()
 		out := status.Hosted{Provider: string(state.Provider), State: "unavailable", Models: state.Models}
 		if state.Available {
-			fetchedAt := state.FetchedAt
-			out.State, out.FetchedAt = "available", &fetchedAt
+			out.State, out.FetchedAt = "available", utc(&state.FetchedAt)
 		}
 		s.Hosted = append(s.Hosted, out)
 	}
 	return s
+}
+
+// linkedEndpoint is what an endpoint takes from the engine behind it.
+type linkedEndpoint struct {
+	engine string // "<harness>/<engine>"
+	state  string
+}
+
+// mapHosts maps the hosts, joining each engine with its endpoints, and returns
+// what each linked endpoint takes from its engine.
+func mapHosts(views []hostView, endpoints []providers.EndpointState, level keys.Level) ([]status.Host, map[string]linkedEndpoint) {
+	byName := make(map[string]providers.EndpointState, len(endpoints))
+	for _, ep := range endpoints {
+		byName[ep.Name] = ep
+	}
+	linked := make(map[string]linkedEndpoint)
+	hosts := make([]status.Host, 0, len(views))
+	for _, view := range views {
+		host := status.Host{Name: view.name, Reachable: !view.down, GPUs: []status.GPU{}, Engines: []status.Engine{}, Claims: []status.Claim{}}
+		if !view.polledAt.IsZero() {
+			host.PolledAt = utc(&view.polledAt)
+		}
+		if host.Reachable {
+			host.GraceS = &view.state.GraceS
+			for _, gpu := range view.state.GPUs {
+				host.GPUs = append(host.GPUs, status.GPU(gpu))
+			}
+			for _, claim := range view.state.Claims {
+				host.Claims = append(host.Claims, mapClaim(claim, level))
+			}
+		}
+
+		// what the harness lists, then whatever the config names that it does not.
+		known := make(map[string]bool)
+		if view.state != nil {
+			for i := range view.state.Engines {
+				engine := &view.state.Engines[i]
+				known[engine.Name] = true
+				host.Engines = append(host.Engines, mapEngine(view, engine, byName, linked, level))
+			}
+		}
+		for _, link := range view.links {
+			if !known[link.engine] {
+				known[link.engine] = true
+				host.Engines = append(host.Engines, mapEngine(view, &harness.Engine{Name: link.engine, State: engineUnknown}, byName, linked, level))
+			}
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, linked
+}
+
+func mapEngine(view hostView, engine *harness.Engine, byName map[string]providers.EndpointState, linked map[string]linkedEndpoint, level keys.Level) status.Engine {
+	out := status.Engine{Name: engine.Name, GPUs: append([]int{}, engine.GPUs...), State: engineUnknown, Endpoints: []string{}}
+	var endpoints []providers.EndpointState
+	for _, link := range view.links {
+		if link.engine != engine.Name {
+			continue
+		}
+		ep := byName[link.endpoint]
+		state := engineUnknown
+		if !view.down {
+			state = endpointState(view.state, engine, ep)
+		}
+		linked[link.endpoint] = linkedEndpoint{engine: view.name + "/" + engine.Name, state: state}
+		out.Endpoints = append(out.Endpoints, link.endpoint)
+		endpoints = append(endpoints, ep)
+	}
+	if view.down {
+		return out
+	}
+	out.State, out.Since = engineState(view.state, engine, endpoints), utc(engine.Since)
+	if change := engine.LastChange; change != nil && level >= keys.LevelRoot {
+		out.LastChange = &status.Change{When: change.When.UTC(), Verb: change.Verb, By: change.By, Why: change.Why}
+	}
+	return out
+}
+
+func mapClaim(claim harness.Claim, level keys.Level) status.Claim {
+	out := status.Claim{
+		GPU: claim.GPU, State: string(claim.State), Since: claim.Since.UTC(), GraceUntil: utc(claim.GraceUntil),
+		Stopped: append([]string{}, claim.Stopped...), Conflicts: append([]string{}, claim.Conflicts...),
+	}
+	if level >= keys.LevelRoot {
+		out.By, out.Note = &claim.By, &claim.Note
+	}
+	return out
 }
 
 func healthState(healthy bool) string {
@@ -156,24 +264,37 @@ func mapWindow(view windowView) status.Window {
 		Models:    mapSeries(view.models),
 	}
 	for _, b := range view.refusals {
-		out.Refusals = append(out.Refusals, status.RefusalBucket{Start: b.start, ByReason: b.byReason})
+		out.Refusals = append(out.Refusals, status.RefusalBucket{Start: b.start.UTC(), ByReason: b.byReason})
 	}
 	for _, e := range view.recent {
-		out.Recent = append(out.Recent, status.Refusal{At: e.at, Reason: e.reason, Model: e.model})
+		out.Recent = append(out.Recent, status.Refusal{At: e.at.UTC(), Reason: e.reason, Model: e.model})
 	}
 	for _, e := range view.health {
-		out.Health = append(out.Health, status.Transition{At: e.at, Endpoint: e.endpoint, State: e.state})
+		out.Health = append(out.Health, status.Transition{At: e.at.UTC(), Endpoint: e.endpoint, State: e.state})
+	}
+	for _, v := range view.gpus {
+		s := status.GPUSeries{Name: v.name}
+		for _, b := range v.buckets {
+			s.Buckets = append(s.Buckets, status.GPUBucket{
+				Start:          b.start.UTC(),
+				Samples:        b.samples,
+				UtilizationSum: b.utilizationSum,
+				MemoryUsedSum:  b.memoryUsedSum,
+				OtherSum:       b.otherSum,
+			})
+		}
+		out.GPUs = append(out.GPUs, s)
 	}
 	return out
 }
 
-func mapSeries(views []seriesView) []status.Series {
+func mapSeries(views []seriesView[bucket]) []status.Series {
 	out := make([]status.Series, 0, len(views))
 	for _, v := range views {
 		s := status.Series{Name: v.name}
 		for _, b := range v.buckets {
 			s.Buckets = append(s.Buckets, status.Bucket{
-				Start:            b.start,
+				Start:            b.start.UTC(),
 				Requests:         b.requests,
 				Errors:           b.errors,
 				DurationSumS:     b.durationSum,
@@ -206,7 +327,7 @@ func mapRequest(e feedEntry) status.Request {
 	rec := e.rec
 	out := status.Request{
 		Seq:           e.seq,
-		At:            e.at,
+		At:            e.at.UTC(),
 		Key:           rec.key,
 		Run:           rec.run,
 		Provider:      rec.provider,

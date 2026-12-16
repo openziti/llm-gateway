@@ -164,6 +164,8 @@ func (g *Gateway) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	defer route.Done()
+
 	dl.Infof("routing model '%s' to %s", req.Model, route.Type)
 
 	var result completionResult

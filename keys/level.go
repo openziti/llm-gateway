@@ -12,7 +12,8 @@ const (
 	LevelConsumer Level = iota
 	// LevelReadOnly may also read the status snapshot and window.
 	LevelReadOnly
-	// LevelRoot may also read the request feed.
+	// LevelRoot may also read the request feed, and who claimed a GPU or
+	// started and stopped an engine.
 	LevelRoot
 )
 

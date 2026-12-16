@@ -195,6 +195,10 @@ func renderStatus(out io.Writer, snap *status.Snapshot, win *status.Window, page
 		fmt.Fprintf(out, "  %s mismatch, %s\n", ep.Name, strings.Join(parts, "; "))
 	}
 
+	if len(snap.Hosts) > 0 {
+		renderHosts(out, snap.Hosts, hubNow)
+	}
+
 	fmt.Fprintln(out, "\nmodels")
 	tw = table(out)
 	for _, m := range snap.Models {
@@ -282,6 +286,66 @@ func renderStatus(out io.Writer, snap *status.Snapshot, win *status.Window, page
 		tw.Flush()
 		if len(page.Requests) == 0 {
 			fmt.Fprintln(out, "  none")
+		}
+	}
+}
+
+// renderHosts prints each inference host. who claimed a GPU, and the note, are
+// there only when the key read them.
+func renderHosts(out io.Writer, hosts []status.Host, hubNow time.Time) {
+	ago := func(at time.Time) time.Duration { return max(0, hubNow.Sub(at)).Round(time.Second) }
+	fmt.Fprintln(out, "\nhosts")
+	for _, host := range hosts {
+		reach := "reachable"
+		if !host.Reachable {
+			reach = "unreachable, never answered"
+			if host.PolledAt != nil {
+				reach = fmt.Sprintf("unreachable, last answered %s ago", ago(*host.PolledAt))
+			}
+		}
+		fmt.Fprintf(out, "  %s  %s\n", host.Name, reach)
+		tw := table(out)
+		for _, gpu := range host.GPUs {
+			memory, use, other := "-", "-", "-"
+			if gpu.MemoryUsedMiB != nil && gpu.MemoryTotalMiB != nil {
+				memory = fmt.Sprintf("%d/%d MiB", *gpu.MemoryUsedMiB, *gpu.MemoryTotalMiB)
+			}
+			if gpu.UtilizationPct != nil {
+				use = fmt.Sprintf("%g%% busy", *gpu.UtilizationPct)
+			}
+			if gpu.OtherMiB != nil {
+				other = fmt.Sprintf("%d MiB held by something else", *gpu.OtherMiB)
+			}
+			fmt.Fprintf(tw, "    gpu %d\t%s\t%s\t%s\t%s\n", gpu.Index, gpu.Name, memory, use, other)
+		}
+		tw.Flush()
+		tw = table(out)
+		for _, engine := range host.Engines {
+			fmt.Fprintf(tw, "    engine %s\t%s", engine.Name, engine.State)
+			if engine.Since != nil {
+				// since is the runner's, so a live engine's is when it started and not
+				// when it began loading, draining, or failing to answer.
+				word := "up"
+				if engine.State == "stopped" || engine.State == "claimed" || engine.State == "failed" {
+					word = "for"
+				}
+				fmt.Fprintf(tw, "\t%s %s", word, ago(*engine.Since))
+			}
+			fmt.Fprintln(tw)
+		}
+		tw.Flush()
+		for _, claim := range host.Claims {
+			fmt.Fprintf(out, "    claim on gpu %d  %s  made %s ago", claim.GPU, claim.State, ago(claim.Since))
+			if claim.By != nil {
+				fmt.Fprintf(out, "  by %q", *claim.By)
+			}
+			if claim.Note != nil && *claim.Note != "" {
+				fmt.Fprintf(out, "  note %q", *claim.Note)
+			}
+			fmt.Fprintln(out)
+			if len(claim.Conflicts) > 0 {
+				fmt.Fprintf(out, "      still running %s\n", strings.Join(claim.Conflicts, ", "))
+			}
 		}
 	}
 }

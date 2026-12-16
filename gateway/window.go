@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openziti/llm-gateway/harness"
 )
 
 const (
@@ -15,15 +17,17 @@ const (
 )
 
 // window is the hub's bounded history, held in memory and lost on restart: an
-// hour of one-minute buckets per local endpoint and per dispatched model,
-// refusal counts by reason, and rings of recent refusals and health
-// transitions. it is fed only by meterCompletion, the refusal path, and the
-// catalog's transition hook, and knows nothing of how it is served.
+// hour of one-minute buckets per local endpoint, per dispatched model, and per
+// GPU, refusal counts by reason, and rings of recent refusals and health
+// transitions. it is fed only by meterCompletion, the refusal path, the
+// catalog's transition hook, and the harness polls, and knows nothing of how it
+// is served.
 type window struct {
 	mu        sync.Mutex
 	now       func() time.Time
-	endpoints map[string]*series // local endpoints, by name
-	models    map[string]*series // every dispatched model, local and hosted
+	endpoints map[string]*series[bucket]    // local endpoints, by name
+	models    map[string]*series[bucket]    // every dispatched model, local and hosted
+	gpus      map[string]*series[gpuBucket] // by "<harness>/<index>"
 	refusals  [windowBuckets]refusalBucket
 	recent    ring[refusalEvent]
 	health    ring[transitionEvent]
@@ -45,9 +49,38 @@ type bucket struct {
 	completionTokens int64
 }
 
-type series struct {
-	buckets [windowBuckets]bucket
+func (b bucket) begins() time.Time { return b.start }
+
+// gpuBucket is one minute of one GPU. each sample carries every figure.
+type gpuBucket struct {
+	start          time.Time
+	samples        int
+	utilizationSum float64
+	memoryUsedSum  int64
+	otherSum       int64
+}
+
+func (b gpuBucket) begins() time.Time { return b.start }
+
+// timed is a bucket that knows the minute it covers.
+type timed interface{ begins() time.Time }
+
+type series[B timed] struct {
+	buckets [windowBuckets]B
 	newest  time.Time // start of the newest bucket written
+}
+
+// minute returns the bucket starting at m, which is empty when its slot still
+// holds a minute that has left the window.
+func (s *series[B]) minute(m time.Time, empty B) *B {
+	b := &s.buckets[slot(m)]
+	if !(*b).begins().Equal(m) {
+		*b = empty
+	}
+	if m.After(s.newest) {
+		s.newest = m
+	}
+	return b
 }
 
 type refusalBucket struct {
@@ -70,8 +103,9 @@ type transitionEvent struct {
 func newWindow(now func() time.Time) *window {
 	return &window{
 		now:       now,
-		endpoints: make(map[string]*series),
-		models:    make(map[string]*series),
+		endpoints: make(map[string]*series[bucket]),
+		models:    make(map[string]*series[bucket]),
+		gpus:      make(map[string]*series[gpuBucket]),
 		recent:    newRing[refusalEvent](windowRefusals),
 		health:    newRing[transitionEvent](windowTransitions),
 	}
@@ -94,10 +128,27 @@ func (w *window) recordCompletion(at time.Time, rec usageRecord) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.prune(at)
-	w.seriesFor(w.models, rec.model).add(at, rec)
+	addCompletion(seriesFor(w.models, rec.model), at, rec)
 	if rec.endpoint != "" {
-		w.seriesFor(w.endpoints, rec.endpoint).add(at, rec)
+		addCompletion(seriesFor(w.endpoints, rec.endpoint), at, rec)
 	}
+}
+
+// recordGPU adds one sample of a GPU to its series. a GPU that reported no
+// figures adds none.
+func (w *window) recordGPU(at time.Time, name string, gpu harness.GPU) {
+	if gpu.UtilizationPct == nil || gpu.MemoryUsedMiB == nil || gpu.OtherMiB == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.prune(at)
+	m := at.Truncate(windowBucket)
+	b := seriesFor(w.gpus, name).minute(m, gpuBucket{start: m})
+	b.samples++
+	b.utilizationSum += *gpu.UtilizationPct
+	b.memoryUsedSum += *gpu.MemoryUsedMiB
+	b.otherSum += *gpu.OtherMiB
 }
 
 // recordRefusal counts a refusal by reason and keeps it among the recent ones.
@@ -126,40 +177,36 @@ func (w *window) recordTransition(endpoint string, healthy bool, at time.Time) {
 	w.health.push(transitionEvent{at: at, endpoint: endpoint, state: state})
 }
 
-func (w *window) seriesFor(set map[string]*series, name string) *series {
+func seriesFor[B timed](set map[string]*series[B], name string) *series[B] {
 	s, ok := set[name]
 	if !ok {
-		s = &series{}
+		s = &series[B]{}
 		set[name] = s
 	}
 	return s
 }
 
 // prune drops every series whose newest bucket has left the window, which is
-// what bounds the series held: the endpoints in config and the models
-// dispatched in the last hour.
+// what bounds the series held: the endpoints in config, the models dispatched
+// in the last hour, and the GPUs that reported in it.
 func (w *window) prune(now time.Time) {
 	edge := cutoff(now)
-	for _, set := range []map[string]*series{w.endpoints, w.models} {
-		for name, s := range set {
-			if !s.newest.After(edge) {
-				delete(set, name)
-			}
+	pruneSeries(w.endpoints, edge)
+	pruneSeries(w.models, edge)
+	pruneSeries(w.gpus, edge)
+}
+
+func pruneSeries[B timed](set map[string]*series[B], edge time.Time) {
+	for name, s := range set {
+		if !s.newest.After(edge) {
+			delete(set, name)
 		}
 	}
 }
 
-func (s *series) add(at time.Time, rec usageRecord) {
+func addCompletion(s *series[bucket], at time.Time, rec usageRecord) {
 	m := at.Truncate(windowBucket)
-	b := &s.buckets[slot(m)]
-	if !b.start.Equal(m) {
-		// a reused slot holds a minute that has left the window.
-		*b = bucket{start: m}
-	}
-	if m.After(s.newest) {
-		s.newest = m
-	}
-
+	b := s.minute(m, bucket{start: m})
 	b.requests++
 	if rec.result.errorType != "" {
 		b.errors++
@@ -183,16 +230,17 @@ func (s *series) add(at time.Time, rec usageRecord) {
 // windowView is the window as read at one moment: only buckets inside the
 // window, oldest first, and series sorted by name.
 type windowView struct {
-	endpoints []seriesView
-	models    []seriesView
+	endpoints []seriesView[bucket]
+	models    []seriesView[bucket]
+	gpus      []seriesView[gpuBucket]
 	refusals  []refusalBucket
 	recent    []refusalEvent
 	health    []transitionEvent
 }
 
-type seriesView struct {
+type seriesView[B timed] struct {
 	name    string
-	buckets []bucket
+	buckets []B
 }
 
 func (w *window) read() windowView {
@@ -205,6 +253,7 @@ func (w *window) read() windowView {
 	view := windowView{
 		endpoints: readSeries(w.endpoints, edge),
 		models:    readSeries(w.models, edge),
+		gpus:      readSeries(w.gpus, edge),
 		recent:    w.recent.all(),
 		health:    w.health.all(),
 	}
@@ -221,18 +270,18 @@ func (w *window) read() windowView {
 	return view
 }
 
-func readSeries(set map[string]*series, edge time.Time) []seriesView {
-	views := make([]seriesView, 0, len(set))
+func readSeries[B timed](set map[string]*series[B], edge time.Time) []seriesView[B] {
+	views := make([]seriesView[B], 0, len(set))
 	for name, s := range set {
-		v := seriesView{name: name}
+		v := seriesView[B]{name: name}
 		for _, b := range s.buckets {
-			if b.start.After(edge) {
+			if b.begins().After(edge) {
 				v.buckets = append(v.buckets, b)
 			}
 		}
-		slices.SortFunc(v.buckets, func(a, b bucket) int { return a.start.Compare(b.start) })
+		slices.SortFunc(v.buckets, func(a, b B) int { return a.begins().Compare(b.begins()) })
 		views = append(views, v)
 	}
-	slices.SortFunc(views, func(a, b seriesView) int { return strings.Compare(a.name, b.name) })
+	slices.SortFunc(views, func(a, b seriesView[B]) int { return strings.Compare(a.name, b.name) })
 	return views
 }

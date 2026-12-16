@@ -32,6 +32,7 @@ type Gateway struct {
 	share            *Share
 	accesses         []*Access
 	catalog          *providers.Catalog
+	harnesses        *harnessSet // nil with none configured
 	openaiHTTPClient *http.Client
 	agora            *agora.Subsystem
 	agoraDial        func(string) (*http.Client, error)
@@ -92,6 +93,11 @@ func New(cfg *Config) (_ *Gateway, err error) {
 		g.serverTLS = serverTLS
 	}
 
+	// --zrok and --zrok-mode are applied by now too.
+	if err = cfg.refusePublicShare(RequirePrivateShare); err != nil {
+		return nil, err
+	}
+
 	// bring up the agora subsystem before providers — provider wiring needs the
 	// per-tunnel dial clients. any failure here is fatal at boot (iteration 1).
 	if cfg.Agora != nil && cfg.Agora.Enabled {
@@ -123,6 +129,12 @@ func New(cfg *Config) (_ *Gateway, err error) {
 	}
 
 	if err = g.initProviders(); err != nil {
+		return nil, err
+	}
+
+	// after the catalog, whose endpoints the harnesses' engines stand behind. a
+	// harness that is down does not hold up the boot.
+	if err = g.initHarnesses(); err != nil {
 		return nil, err
 	}
 
@@ -581,6 +593,7 @@ func (g *Gateway) cleanup() {
 	for _, l := range g.hostedLists {
 		l.Close()
 	}
+	g.harnesses.close() // before the catalog it acts on
 	if g.catalog != nil {
 		g.catalog.Close()
 	}

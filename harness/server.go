@@ -297,7 +297,9 @@ func (s *Server) state(ctx context.Context) (*State, error) {
 		}
 		if status == Running {
 			engine.startFailed.Store(false)
-		} else if status == Stopped && engine.startFailed.Load() {
+		}
+		startFailed := engine.startFailed.Load()
+		if startFailed {
 			status = Failed
 		}
 		for i := range claims {
@@ -305,7 +307,9 @@ func (s *Server) state(ctx context.Context) (*State, error) {
 			if status == Running && claim.State == ClaimHeld && engine.occupies(claim.GPU) {
 				claim.Conflicts = append(claim.Conflicts, engine.name)
 			}
-			if status == Stopped && slices.Contains(claim.Stopped, engine.name) {
+			// whatever its runner says: an engine told to stop may well exit
+			// non-zero. one that release tried to start and could not has failed.
+			if status != Running && !startFailed && slices.Contains(claim.Stopped, engine.name) {
 				status = Claimed
 			}
 		}

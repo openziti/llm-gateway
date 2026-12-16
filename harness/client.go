@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/michaelquigley/df/dd"
@@ -21,7 +22,15 @@ const (
 )
 
 type Client struct {
-	http *http.Client
+	http    *http.Client
+	baseURL string
+	token   string // empty over the local socket, which needs none
+}
+
+// NewClient reaches a harness at baseURL through client, which carries the
+// transport: plain, trusting a named authority, or over an overlay.
+func NewClient(baseURL, token string, client *http.Client) *Client {
+	return &Client{http: client, baseURL: strings.TrimRight(baseURL, "/"), token: token}
 }
 
 func NewLocalClient() (*Client, error) {
@@ -35,7 +44,7 @@ func NewLocalClient() (*Client, error) {
 			return dialer.DialContext(ctx, "unix", path)
 		},
 	}
-	return &Client{http: &http.Client{Transport: transport}}, nil
+	return &Client{http: &http.Client{Transport: transport}, baseURL: "http://harness"}, nil
 }
 
 func (c *Client) State(ctx context.Context) (*State, error) {
@@ -53,6 +62,14 @@ func (c *Client) Release(ctx context.Context, gpu int, action *EngineAction) (*S
 	return c.do(ctx, VerbTimeout, http.MethodPost, fmt.Sprintf("%s%d/release", gpuPath, gpu), action)
 }
 
+// Idle reports engines on a pending claim's GPU that have nothing in flight, so
+// the harness can stop them ahead of the grace. it is answered before they stop.
+func (c *Client) Idle(ctx context.Context, gpu int, report *IdleReport) error {
+	_, err := c.do(ctx, stateTimeout, http.MethodPost, fmt.Sprintf("%s%d/idle", gpuPath, gpu), report)
+	return err
+}
+
+// do returns the host's state, or nil for a verb that is answered without one.
 func (c *Client) do(ctx context.Context, timeout time.Duration, method, path string, request any) (*State, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -64,15 +81,21 @@ func (c *Client) do(ctx context.Context, timeout time.Duration, method, path str
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://harness"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return nil, err
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("reach harness: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		if envelope, err := dd.NewJSONReader[providers.ErrorResponse](resp.Body); err == nil && envelope.Error.Message != "" {
 			return nil, fmt.Errorf("harness answered HTTP %d: %s", resp.StatusCode, envelope.Error.Message)

@@ -24,9 +24,70 @@ type endpoint struct {
 	consecutiveFails int
 	nextCheck        time.Time
 	listed           []Model // last successful listing, kept while unhealthy
+	probing          bool
 	probedAt         time.Time
 	probeTook        time.Duration
+	healthyAt        time.Time // when the last successful probe was sent
 	mismatch         *Mismatch
+	out              *Out // nil while in rotation
+	inFlight         int  // attempts sent and not yet finished with
+}
+
+// the reasons an endpoint is out of rotation.
+const (
+	OutDraining = "draining"
+	OutStopped  = "stopped"
+	OutClaimed  = "claimed"
+	OutFailed   = "failed"
+)
+
+// Out says why an endpoint is out of rotation. it is sent nothing, whatever its
+// health.
+type Out struct {
+	Reason string
+	Since  time.Time // for OutClaimed, when the claim was made
+}
+
+func (o *Out) equal(other *Out) bool {
+	if o == nil || other == nil {
+		return o == other
+	}
+	return o.Reason == other.Reason && o.Since.Equal(other.Since)
+}
+
+// setOut takes the endpoint out of rotation, or puts it back with nil, and
+// reports whether that changed anything.
+func (e *endpoint) setOut(out *Out) (changed bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	changed = !e.out.equal(out)
+	e.out = out
+	return changed
+}
+
+// admit counts one attempt in flight on the endpoint, or returns why it is out
+// of rotation. the check and the count share setOut's lock, so once an endpoint
+// is out nothing more is sent to it. an admitted attempt is ended with finish.
+func (e *endpoint) admit() *Out {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.out == nil {
+		e.inFlight++
+	}
+	return e.out
+}
+
+func (e *endpoint) finish() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.inFlight--
+}
+
+// isServable reports whether the endpoint is healthy and in rotation.
+func (e *endpoint) isServable() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.healthy && e.out == nil
 }
 
 // Mismatch is a declared endpoint's disagreement with its own listing.
@@ -49,6 +110,23 @@ func (e *endpoint) setHealthy(healthy bool) (flipped bool) {
 	flipped = e.healthy != healthy
 	e.healthy = healthy
 	return flipped
+}
+
+// beginProbe claims the endpoint's one probe. it is false while another has it.
+func (e *endpoint) beginProbe() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.probing {
+		return false
+	}
+	e.probing = true
+	return true
+}
+
+func (e *endpoint) endProbe() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.probing = false
 }
 
 // modelIDs returns the ids the endpoint serves: its declaration, or its last

@@ -40,7 +40,7 @@ api_keys:
       token: "${KEY_API_TOKEN}"
 ```
 
-Variables are expanded once during config loading. This covers provider credentials and URLs, Agora's subsystem fields, inline virtual keys, and an HTTP key source's `base_url` and `token`. Key documents read from a file or HTTP response are data and are never expanded.
+Variables are expanded once during config loading. This covers provider credentials and URLs, each harness's `token` and `base_url`, Agora's subsystem fields, inline virtual keys, and an HTTP key source's `base_url` and `token`. Key documents read from a file or HTTP response are data and are never expanded.
 
 ## Top-Level Keys
 
@@ -66,6 +66,11 @@ agora:                    # optional: serve/dial over the Agora overlay
     publish: true         # tri-state; requires serve + workgroup_ids to publish
     workgroup_ids: []
   # see docs/agora.md for the full block (integration_file, api_endpoint, etc.)
+
+harnesses:                # optional: inference hosts whose engines the gateway watches
+  - name: box-5090
+    base_url: "http://10.0.0.50:8090"
+    token: "${BOX_5090_HARNESS_TOKEN}"
 
 providers:                # backend provider configs
   open_ai: ...
@@ -195,6 +200,43 @@ These fail startup with an error naming the field:
 - `ca_cert` on `providers.open_ai` or `providers.anthropic` with no `api_key`, since the provider is never built;
 - a `ca_cert` file that cannot be read or holds no PEM certificate.
 
+## Inference Hosts
+
+```yaml
+harnesses:
+  - name: box-5090
+    base_url: "https://10.0.0.50:8090"
+    ca_cert: "/etc/llm-gateway/lab-ca.pem" # optional: PEM authority to trust for base_url
+    token: "${BOX_5090_HARNESS_TOKEN}"
+  - name: box-3090
+    zrok_share_token: "def456"
+    token: "${BOX_3090_HARNESS_TOKEN}"
+
+providers:
+  local:
+    endpoints:
+      - name: box-5090
+        base_url: "http://10.0.0.50:9000"
+        models: ["qwen3.8-27b"]
+        harness: box-5090
+        engine: qwen
+```
+
+Each entry under `harnesses` is a [harness](harness.md) running on an inference host. The gateway dials it at a `base_url` or over a `zrok_share_token`, never both, with the `token` from that harness's own config. Over a plain `http` URL the token travels in the clear.
+
+`harness` and `engine` on an endpoint name the engine behind it, as the harness's config names it. They go together, and only an entry in `endpoints` takes them. With the link, the gateway knows whether the engine is stopped, claimed, loading, or failed, and [takes the endpoint out of rotation](multi-endpoint.md#out-of-rotation) accordingly. A linked endpoint has to declare its `models`, because the gateway must know what a stopped engine would serve even if it has never seen it run. An engine with no endpoint needs nothing here: the gateway shows every engine its harness reports on the [status surface](status.md#hosts).
+
+A harness that is down does not stop the gateway from starting, or hold it up. An `engine` its harness does not know can't be caught at startup for the same reason. It is logged once when the harness first answers without it, and shown as `unknown`.
+
+These fail startup with an error naming the field:
+
+- a harness with no `name`, or two with the same one;
+- a harness with no `token`, or one that ends in whitespace or contains a control character, which no request could carry;
+- a harness with both `base_url` and `zrok_share_token`, or neither;
+- a `ca_cert` on a harness that breaks the rules [above](#trusting-a-certificate-authority);
+- an endpoint with only one of `harness` and `engine`, one naming a harness that is not declared, or a linked one with no `models`;
+- a public zrok share with any harness configured. That includes a share attached by `zrok.share.token`: the gateway asks zrok for its mode, and refuses to start if it is not private or the mode can't be read.
+
 ## Metrics Configuration
 
 ```yaml
@@ -221,7 +263,7 @@ This is useful for debugging semantic routing decisions -- it shows exactly what
 1. Load the YAML file; strictly bind and validate `api_keys`; resolve environment references and normalize defaults.
 2. Apply CLI flag overrides.
 3. Initialize Agora, attach every provider and key-source dial tunnel, and prepare serving when enabled.
-4. Initialize providers, run the first probe of every local endpoint to fill the catalog, and build the router.
+4. Initialize providers, run the first probe of every local endpoint to fill the catalog, start polling each harness, and build the router.
 5. Initialize OpenTelemetry metrics when enabled.
 6. Boot-load inline, file, and HTTP key contributions; publish one composed snapshot; start source refresh loops.
 7. Initialize the semantic router when configured.

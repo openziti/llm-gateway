@@ -34,9 +34,10 @@ func NewRouter(catalog *Catalog, hosted []*ModelList) *Router {
 // on it.
 type Route struct {
 	Type     ProviderType
-	provider Provider // hosted
-	pool     *pool    // local
-	endpoint string   // set by a local dispatch: the member that answered
+	provider Provider  // hosted
+	pool     *pool     // local
+	endpoint *endpoint // set by a local dispatch: the member that answered
+	done     bool
 }
 
 // ChatCompletion dispatches a completion along the route.
@@ -63,7 +64,22 @@ func (r *Route) ChatCompletionStream(ctx context.Context, req *ChatCompletionReq
 // or application error. it is empty for a hosted route, before a local
 // dispatch has answered, and for a pool that was exhausted.
 func (r *Route) Endpoint() string {
-	return r.endpoint
+	if r.endpoint == nil {
+		return ""
+	}
+	return r.endpoint.name
+}
+
+// Done says that the request is finished with: a stream has been read to its
+// end, or given up on. until then it counts as in flight on the endpoint that
+// answered it. calling it again, or on a route nothing local answered, does
+// nothing.
+func (r *Route) Done() {
+	if r.endpoint == nil || r.done {
+		return
+	}
+	r.done = true
+	r.endpoint.finish()
 }
 
 // Refusal is the hub's own answer for a model it will not dispatch. the

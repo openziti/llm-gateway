@@ -23,10 +23,11 @@ type fakeHost struct {
 	calls  []string
 	refuse map[string]bool          // a call in here fails and changes nothing
 	block  map[string]chan struct{} // a call in here waits for its channel
+	dirty  map[string]bool          // a unit in here ends up failed when it is stopped
 }
 
 func newFakeHost(units map[string]string) *fakeHost {
-	return &fakeHost{units: units, refuse: make(map[string]bool), block: make(map[string]chan struct{})}
+	return &fakeHost{units: units, refuse: make(map[string]bool), block: make(map[string]chan struct{}), dirty: make(map[string]bool)}
 }
 
 func (h *fakeHost) exec(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -50,6 +51,9 @@ func (h *fakeHost) exec(_ context.Context, name string, args ...string) ([]byte,
 		return []byte("job for " + unit + " failed"), errors.New("exit status 1")
 	}
 	h.units[unit] = map[string]string{"start": "active", "stop": "inactive"}[verb]
+	if verb == "stop" && h.dirty[unit] {
+		h.units[unit] = "failed"
+	}
 	return nil, nil
 }
 
@@ -239,6 +243,62 @@ func TestReleaseDuringGrace(t *testing.T) {
 		time.Sleep(2 * defaultGrace)
 		synctest.Wait()
 		wantCalls(t, host, "start one.service") // and the grace stopped nothing
+	})
+}
+
+// an engine told to stop may exit non-zero, and systemd then calls it failed.
+func TestAnEngineThatFailsAsTheClaimStopsItIsClaimed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := newFakeHost(map[string]string{"model.service": "active", "broken.service": "failed"})
+		host.dirty["model.service"] = true
+		server := claimServer(t, testConfig(t, onGPU("model", 0), onGPU("broken", 0)), host)
+		want := func(model RunState) {
+			t.Helper()
+			if states := engineStates(t, server); states["model"] != model || states["broken"] != Failed {
+				t.Fatalf("got %v, want model %s, and broken failed from before the claim", states, model)
+			}
+		}
+		post(t, server, "gpus/0/claim", `{}`, http.StatusOK)
+		want(Running)
+		post(t, server, "gpus/0/idle", `{"engines":["model"]}`, http.StatusNoContent)
+		want(Claimed)
+
+		// release cannot start it, and that is a failure.
+		host.refuse["start model.service"] = true
+		post(t, server, "gpus/0/release", `{}`, http.StatusOK)
+		want(Failed)
+
+		// up again, by hand, and nothing has read its state since: the route would,
+		// in answering. the claim that stops it now is the reason it is down.
+		host.set("model.service", "active")
+		if err := server.claims.claim(t.Context(), 0, &ClaimRequest{Grace: GraceNone}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		want(Claimed)
+	})
+}
+
+// the claim is still there while release starts its engines one by one.
+func TestAFailedStartShowsBeforeTheClaimIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := newFakeHost(map[string]string{"bad.service": "active", "slow.service": "active"})
+		server := claimServer(t, testConfig(t, onGPU("bad", 0), onGPU("slow", 0)), host)
+		post(t, server, "gpus/0/claim", `{"grace":"none"}`, http.StatusOK)
+		host.refuse["start bad.service"] = true
+		started := make(chan struct{})
+		host.block["start slow.service"] = started
+		released := make(chan struct{})
+		go func() {
+			defer close(released)
+			send(server.handler(false), http.MethodPost, "/harness/v1/gpus/0/release", testToken, `{}`)
+		}()
+		synctest.Wait()
+		if states := engineStates(t, server); states["bad"] != Failed || states["slow"] != Claimed {
+			t.Fatalf("got %v mid-release, want bad failed and slow still claimed", states)
+		}
+		close(started)
+		<-released
 	})
 }
 

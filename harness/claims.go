@@ -185,6 +185,7 @@ func (c *claims) stop(entry *claim, engine *engine) {
 	c.mu.Unlock()
 
 	if running {
+		engine.startFailed.Store(false) // whatever went wrong before, it was up when the claim came
 		c.finish(engine, "stop", action, engine.runner.Stop(ctx))
 	}
 	c.stopped(engine.name)

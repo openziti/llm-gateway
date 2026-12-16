@@ -205,3 +205,43 @@ func TestStatusTrustsCACert(t *testing.T) {
 		t.Fatalf("output = %s", out)
 	}
 }
+
+func TestStatusRendersHosts(t *testing.T) {
+	snap := &status.Snapshot{StartedAt: hubStart, UptimeS: 600}
+	now := hubStart.Add(10 * time.Minute)
+	render := func() string {
+		var out bytes.Buffer
+		renderStatus(&out, snap, &status.Window{}, nil)
+		return out.String()
+	}
+	if strings.Contains(render(), "hosts") {
+		t.Error("a hub with no harness prints hosts")
+	}
+
+	claim := status.Claim{GPU: 0, State: "held", Since: now.Add(-2 * time.Minute), Conflicts: []string{"qwen"}}
+	snap.Hosts = []status.Host{
+		{Name: "box-5090", Reachable: true, PolledAt: ptr(now),
+			GPUs: []status.GPU{{Index: 0, Name: "fake 5090", MemoryUsedMiB: ptr(int64(900)), MemoryTotalMiB: ptr(int64(32000)),
+				OtherMiB: ptr(int64(700)), UtilizationPct: ptr(35.0)}, {Index: 1}},
+			Engines: []status.Engine{{Name: "qwen", State: "draining", Since: ptr(now.Add(-time.Hour))},
+				{Name: "gemma", State: "stopped", Since: ptr(now.Add(-time.Minute))}},
+			Claims: []status.Claim{claim}},
+		{Name: "box-3090", PolledAt: ptr(now.Add(-time.Minute)), Engines: []status.Engine{{Name: "qwen", State: "unknown"}}},
+		{Name: "box-4090"},
+	}
+	out := render()
+	for _, want := range []string{
+		"box-5090  reachable\n", "fake 5090", "900/32000 MiB", "35% busy", "700 MiB held by something else",
+		"engine qwen   draining  up 1h0m0s", "engine gemma  stopped   for 1m0s", "claim on gpu 0  held  made 2m0s ago\n", "still running qwen",
+		"box-3090  unreachable, last answered 1m0s ago", "unknown", "box-4090  unreachable, never answered",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+
+	snap.Hosts[0].Claims[0].By, snap.Hosts[0].Claims[0].Note = ptr("michael"), ptr("rendering")
+	if out := render(); !strings.Contains(out, `made 2m0s ago  by "michael"  note "rendering"`) {
+		t.Errorf("a root key's claim lacks who and why:\n%s", out)
+	}
+}

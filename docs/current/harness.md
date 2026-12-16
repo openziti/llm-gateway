@@ -1,6 +1,6 @@
 # Local Inference Harness
 
-The harness runs on an inference host. It starts and stops the engines declared in its own config, reports engine state and NVIDIA GPU use, and keeps inference off a GPU that has been claimed for something else. It runs as `llm-gateway harness run <config>` alongside the engines. The inference gateway connects directly to its backends.
+The harness runs on an inference host. It starts and stops the engines declared in its own config, reports engine state and NVIDIA GPU use, and keeps inference off a GPU that has been claimed for something else. It runs as `llm-gateway harness run <config>` alongside the engines. The inference gateway connects directly to its backends, and [asks the harness](configuration.md#inference-hosts) what state they are in.
 
 ## Configuration
 
@@ -43,6 +43,8 @@ WantedBy=default.target
 
 Put `HARNESS_TOKEN` in the environment file and limit its permissions to the account. Run `systemctl --user daemon-reload` and `systemctl --user enable --now llm-gateway-harness.service`. Enable lingering with `loginctl enable-linger "$USER"` on a host where the user manager needs to run without a login session.
 
+Keep the clocks of the gateway and its inference hosts synchronized. The gateway compares the time an engine started, by the host's clock, with the time its endpoint last answered, by its own. A host whose clock runs ahead delays its engines becoming `ready` by about the difference, and one running behind can let health from before a restart pass for the new run's.
+
 List every enabled engine unit in `After=`. A claim is enforced once, when the harness starts, so after a reboot the harness has to start after the engines systemd brings back. An engine that comes up later on a claimed GPU is left running, and `harness status` shows it under the claim as `still running`. Stop it by hand with `systemctl --user stop`, or release the claim.
 
 `After=` makes the harness wait until each listed engine has finished starting. That is immediate for an ordinary unit. For one that reports ready only once its model is loaded (`Type=notify`), it is as long as the load, and the harness answers nothing until then.
@@ -66,7 +68,7 @@ llm-gateway harness release 0
 
 Both commands, and `llm-gateway harness status`, talk to the running harness over its local socket and print the host's state as it answered. The claim is made in the name of the account that runs the command. `--now` claims with no grace and waits until the claim is held.
 
-A claim starts `pending`, with the host's `grace` running. Each engine running on the GPU is stopped when the grace ends, or sooner if the harness is told that the engine is idle. Nothing sends that report yet, so a claim made today waits out its grace. Once every engine that was running has been stopped, the claim is `held`. A claim on a GPU with nothing running is `held` at once.
+A claim starts `pending`, with the host's `grace` running. Each engine running on the GPU is stopped when the grace ends, or sooner if a gateway reports that the engine is idle. A gateway [configured with this harness](configuration.md#inference-hosts) sees the claim within a few seconds, stops sending requests to the engines on that GPU, and reports each one once its requests have finished. It never reports an engine it has no endpoint for, because it can't see who is using it, so that engine gets the whole grace. With no gateway, every engine does. A request still in flight when the grace ends is cut. Once every engine that was running has been stopped, the claim is `held`. A claim on a GPU with nothing running is `held` at once.
 
 With a grace, the command returns as soon as the claim is made, so check `harness status` for `held` before relying on the GPU being free. With `--now` it waits for up to two and a half minutes and prints the claim as it then stands. It exits zero only when the claim is held and no declared engine is still running on the GPU, and otherwise names the engine, so a script can rely on it:
 
@@ -76,7 +78,7 @@ llm-gateway harness claim 0 --now && start-my-app
 
 If the claim is not held in time, or an engine would not stop, the claim stays in place. Release it if you don't go on to use the GPU.
 
-While the claim is pending or held, a request to start any engine that occupies the GPU is refused, and so is a second claim on it. An engine the claim stopped is reported as `claimed`.
+While the claim is pending or held, a request to start any engine that occupies the GPU is refused, and so is a second claim on it. An engine the claim stopped is reported as `claimed`, even if it exited with an error when it was told to stop.
 
 Release starts the engines in the claim's `stopped` list and no others. An engine that was already stopped or failed when the claim was made stays that way, and so does one that was stopped by request during the grace. An engine that will not start is reported as `failed`, and the claim is released all the same. A claim can be released during its grace. An engine that also occupies another claimed GPU is left stopped, and has to be started by hand once both are released.
 

@@ -36,8 +36,10 @@ type Catalog struct {
 	onTransition func(endpoint string, healthy bool, at time.Time) // nil for none
 
 	lastCheckAt time.Time // when the last probe pass ran (detects VM sleep)
+	ctx         context.Context
 	cancel      context.CancelFunc
-	done        chan struct{}
+	background  sync.WaitGroup // the probe loop, and every ProbeNow under way
+	rebuild     sync.Mutex     // probes finish side by side; the last index built is the newest
 }
 
 // catalogIndex is immutable and swapped whole.
@@ -61,10 +63,12 @@ func NewCatalog(opts []EndpointOption, interval, timeout time.Duration, onTransi
 }
 
 func newCatalog(opts []EndpointOption, interval, timeout time.Duration) *Catalog {
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &Catalog{
 		interval: interval,
 		timeout:  timeout,
-		done:     make(chan struct{}),
+		ctx:      ctx,
+		cancel:   cancel,
 	}
 	for _, opt := range opts {
 		var l *Local
@@ -92,6 +96,8 @@ func newCatalog(opts []EndpointOption, interval, timeout time.Duration) *Catalog
 // rebuildIndex derives the pools and the listing from every endpoint's
 // current models.
 func (c *Catalog) rebuildIndex() {
+	c.rebuild.Lock()
+	defer c.rebuild.Unlock()
 	idx := &catalogIndex{pools: make(map[string]*pool)}
 	members := make(map[string][]*endpoint)
 	var order []string
@@ -135,6 +141,7 @@ type EndpointState struct {
 	Name      string
 	Healthy   bool
 	ProbedAt  time.Time // zero before the first probe
+	HealthyAt time.Time // the last successful probe; zero before one
 	ProbeTook time.Duration
 	Declared  bool     // models come from a declaration, not the listing
 	Models    []string // the declaration, or the last listing
@@ -151,6 +158,7 @@ func (c *Catalog) Endpoints() []EndpointState {
 			Name:      ep.name,
 			Healthy:   ep.healthy,
 			ProbedAt:  ep.probedAt,
+			HealthyAt: ep.healthyAt,
 			ProbeTook: ep.probeTook,
 			Declared:  ep.declared != nil,
 			Models:    models,
@@ -163,7 +171,7 @@ func (c *Catalog) Endpoints() []EndpointState {
 }
 
 // PoolState is one model the catalog holds: the endpoints serving it, in
-// config order, and whether any of them is healthy.
+// config order, and whether any of them is healthy and in rotation.
 type PoolState struct {
 	Model    string
 	Members  []string
@@ -202,6 +210,75 @@ func (c *Catalog) setHealthy(ep *endpoint, healthy bool) {
 	}
 }
 
+func (c *Catalog) endpoint(name string) *endpoint {
+	for _, ep := range c.endpoints {
+		if ep.name == name {
+			return ep
+		}
+	}
+	return nil
+}
+
+// SetOut takes an endpoint out of rotation, whatever its health, or puts it
+// back with a nil out. requests already in flight on it are left to finish.
+func (c *Catalog) SetOut(endpoint string, out *Out) {
+	ep := c.endpoint(endpoint)
+	if ep == nil || !ep.setOut(out) {
+		return
+	}
+	if out == nil {
+		dl.Infof("endpoint '%s' is back in rotation", ep.name)
+	} else {
+		dl.Infof("endpoint '%s' is out of rotation: %s", ep.name, out.Reason)
+	}
+}
+
+// InFlight returns how many attempts sent to an endpoint are not finished with:
+// one waiting for its answer, or a stream still being read.
+func (c *Catalog) InFlight(endpoint string) int {
+	ep := c.endpoint(endpoint)
+	if ep == nil {
+		return 0
+	}
+	ep.mu.RLock()
+	defer ep.mu.RUnlock()
+	return ep.inFlight
+}
+
+// EngineStarted says when the engine behind an endpoint began its current run.
+// health from before then belonged to an earlier run and says nothing about
+// this one, so the endpoint is marked unhealthy and probed now.
+func (c *Catalog) EngineStarted(endpoint string, since time.Time) {
+	ep := c.endpoint(endpoint)
+	if ep == nil {
+		return
+	}
+	ep.mu.RLock()
+	stale := ep.healthy && ep.healthyAt.Before(since)
+	ep.mu.RUnlock()
+	if stale {
+		c.setHealthy(ep, false)
+		c.ProbeNow(endpoint)
+	}
+}
+
+// ProbeNow forgets an endpoint's backoff and probes it once, in the background.
+// it does nothing more while a probe of that endpoint is already under way.
+func (c *Catalog) ProbeNow(endpoint string) {
+	ep := c.endpoint(endpoint)
+	if ep == nil || c.ctx.Err() != nil {
+		return
+	}
+	ep.mu.Lock()
+	ep.consecutiveFails, ep.nextCheck = 0, time.Time{}
+	ep.mu.Unlock()
+	c.background.Go(func() {
+		if c.probe(ep, time.Now()) {
+			c.rebuildIndex()
+		}
+	})
+}
+
 // PrimaryBaseURL returns the first endpoint's base URL, for the routing
 // clients; the catalog's transport replaces scheme and host on every request.
 func (c *Catalog) PrimaryBaseURL() string {
@@ -224,21 +301,18 @@ func (c *Catalog) bootPass() {
 }
 
 func (c *Catalog) start() {
-	ctx, cancel := context.WithCancel(context.Background())
-	c.cancel = cancel
-	go func() {
-		defer close(c.done)
+	c.background.Go(func() {
 		ticker := time.NewTicker(c.interval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-c.ctx.Done():
 				return
 			case <-ticker.C:
 				c.checkAll()
 			}
 		}
-	}()
+	})
 }
 
 const (
@@ -285,13 +359,22 @@ func (c *Catalog) checkAll() {
 
 // probe asks one endpoint for its model list under the probe timeout. healthy
 // means the list came back; the list becomes the endpoint's listing. it reports
-// whether the endpoint's model set changed.
+// whether the endpoint's model set changed. an endpoint has at most one probe
+// at a time, so an older one cannot report over a newer, and a second is
+// dropped.
 func (c *Catalog) probe(ep *endpoint, now time.Time) (modelsChanged bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	if !ep.beginProbe() {
+		return false
+	}
+	defer ep.endProbe()
+	ctx, cancel := context.WithTimeout(c.ctx, c.timeout)
 	defer cancel()
 
 	began := time.Now()
 	listed, err := ep.local.ListModels(ctx)
+	if c.ctx.Err() != nil {
+		return false // the catalog is closing, which says nothing about the endpoint
+	}
 	took := time.Since(began)
 	healthy := err == nil
 
@@ -299,6 +382,7 @@ func (c *Catalog) probe(ep *endpoint, now time.Time) (modelsChanged bool) {
 	ep.probedAt = began
 	ep.probeTook = took
 	if healthy {
+		ep.healthyAt = began
 		ep.consecutiveFails = 0
 		ep.nextCheck = time.Time{}
 	} else {
@@ -316,7 +400,11 @@ func (c *Catalog) probe(ep *endpoint, now time.Time) (modelsChanged bool) {
 			logMismatch(ep.name, mismatch)
 		}
 	} else {
-		dl.Errorf("health check '%s' failed: %v", ep.name, err)
+		log := dl.Debugf // a repeat says nothing new
+		if ep.isHealthy() {
+			log = dl.Errorf
+		}
+		log("health check '%s' failed: %v", ep.name, err)
 	}
 
 	c.setHealthy(ep, healthy)
@@ -354,7 +442,7 @@ func (t *catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	var resp *http.Response
 	attempts := 0
-	_, err := p.dispatch(func(ep *endpoint) error {
+	ep, err := p.dispatch(func(ep *endpoint) error {
 		// a consumed body without GetBody cannot be replayed safely; fail
 		// rather than send a drained reader to the next endpoint.
 		if attempts > 0 && req.Body != nil && req.GetBody == nil {
@@ -365,6 +453,9 @@ func (t *catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		resp = r
 		return err
 	})
+	if ep != nil {
+		ep.finish() // doWithEndpoint has read the whole body
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -415,11 +506,9 @@ func doWithEndpoint(ep *endpoint, origReq *http.Request) (*http.Response, error)
 	return resp, nil
 }
 
-// Close stops the probe loop.
+// Close stops every probe and waits for them.
 func (c *Catalog) Close() error {
-	if c.cancel != nil {
-		c.cancel()
-		<-c.done
-	}
+	c.cancel()
+	c.background.Wait()
 	return nil
 }

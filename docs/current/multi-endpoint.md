@@ -76,6 +76,22 @@ If no member of a pool is healthy, the gateway still makes one attempt at the po
 
 A model no endpoint serves is not sent to a local endpoint at all. See [Model Routing](providers.md#model-routing).
 
+### Out of Rotation
+
+An endpoint [linked to an engine](configuration.md#inference-hosts) is taken out of rotation while the gateway knows that the engine is stopped, failed, or claimed, or is draining because its GPU has just been claimed. It is sent nothing, whatever its health says, including the best-effort attempt above. Requests already in flight on it are left to finish. It goes back in when its engine is running and its GPU is free.
+
+A held claim keeps the endpoints on its GPU out even when an engine there is running, because a person started it by hand or it would not stop. The gateway sends it nothing and leaves the rest to the person at the machine.
+
+When every member of a pool is out, the gateway answers `503 service_unavailable` at once, with no attempt, and says why:
+
+```json
+{"error": {"message": "model 'qwen3.8-27b' is unavailable: its GPU is claimed since 2026-12-15T09:30:00Z", "type": "service_unavailable"}}
+```
+
+Otherwise the reason is that its engine is stopped, is stopping, or has failed. A claim wins over the others, and the earliest is given if there are several. The answer names no endpoint and no person. When some members are out and the rest are unhealthy, the best-effort attempt goes to the first that is not out.
+
+Being out is not a health change and does not change the probes. If the engine's harness can't be reached, the endpoint goes back in and is judged by its health alone.
+
 ### Health Checking
 
 Each endpoint is probed by asking it for its model list: `GET /v1/models` first (the standard OpenAI-compatible endpoint), falling back to `GET /api/tags` (Ollama's native endpoint). An endpoint is **healthy** when either returns a model list the gateway can read, and that list becomes the endpoint's listing. It is **unhealthy** when neither does: the request fails (connection refused, timeout, DNS error), returns a non-200 status, or returns a body that isn't a model list.
@@ -84,12 +100,16 @@ The first probe of every endpoint runs at startup, concurrently, before any list
 
 Failing endpoints are rechecked with exponential backoff -- each consecutive failure increases the delay by one interval, up to 10x the base interval. This avoids hammering infrastructure that is down or rate-limiting. The backoff resets when the endpoint recovers.
 
+While an engine linked to an endpoint is loading, the endpoint is probed every few seconds whatever backoff it had earned, so it joins its pool soon after the engine first answers. Health does not carry over from one run of an engine to the next: when a harness reports a start more recent than the endpoint's last successful probe, the endpoint is marked unhealthy and probed again before it is sent anything.
+
 Health state transitions are logged:
 
 ```
 endpoint 'gpu-box-1' is now unhealthy
 endpoint 'gpu-box-1' is now healthy
 ```
+
+The probe that finds a healthy endpoint down also logs why, as an error. While the endpoint stays unhealthy, further failures are logged at debug level.
 
 If the system detects a long gap since the last health check (e.g., after a VM sleep/wake cycle), endpoint checks are staggered to avoid flooding the network with simultaneous reconnection attempts.
 
@@ -141,7 +161,7 @@ providers:
         base_url: "http://10.0.0.20:11434"
 ```
 
-If the 3090 lists `qwen3.8-27b`, requests for it rotate between the 3090 and the 5090, roughly one to three, and never reach the 2080ti. If the 5090's engine is stopped, a request in flight to it fails over to the 3090, and the next probe marks the 5090 unhealthy until it is back.
+If the 3090 lists `qwen3.8-27b`, requests for it rotate between the 3090 and the 5090, roughly one to three, and never reach the 2080ti. If the 5090's engine stops and the endpoint is not linked to a [harness](configuration.md#inference-hosts), a request in flight to it fails over to the 3090, and the next probe marks the 5090 unhealthy until it is back.
 
 ## Example: Mixed Backends
 

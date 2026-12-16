@@ -3,8 +3,9 @@ package status
 import "time"
 
 // Window is the hub's bounded history: an hour of one-minute buckets per
-// local endpoint and per dispatched model, refusal counts by reason, and the
-// most recent refusals and health transitions. nothing in it names a key.
+// local endpoint, per dispatched model, and per GPU, refusal counts by reason,
+// and the most recent refusals and health transitions. nothing in it names a
+// key.
 type Window struct {
 	BucketS   float64
 	Endpoints []Series
@@ -12,6 +13,23 @@ type Window struct {
 	Refusals  []RefusalBucket
 	Recent    []Refusal
 	Health    []Transition
+	GPUs      []GPUSeries `dd:"gpus,+omitempty"` // absent when no harness reported a figure in the hour
+}
+
+// GPUSeries is one GPU's buckets, named "<harness>/<index>", sorted by name in
+// the window.
+type GPUSeries struct {
+	Name    string
+	Buckets []GPUBucket // oldest first, only buckets inside the window
+}
+
+// GPUBucket is one minute of one GPU, sampled each time its harness answers.
+type GPUBucket struct {
+	Start          time.Time
+	Samples        int
+	UtilizationSum float64
+	MemoryUsedSum  int64 // MiB
+	OtherSum       int64 // MiB
 }
 
 // Series is one endpoint's or model's buckets, sorted by name in the window.

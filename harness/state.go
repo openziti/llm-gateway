@@ -19,8 +19,8 @@ type GPU struct {
 	UtilizationPct *float64 `dd:"utilization_pct,+omitempty"`
 }
 
-// Claimed is how the wire reports a stopped engine that a claim stopped. no
-// runner reports it.
+// Claimed is how the wire reports an engine on a claim's list that is not
+// running, stopped or failed alike. no runner reports it.
 const Claimed RunState = "claimed"
 
 type Engine struct {

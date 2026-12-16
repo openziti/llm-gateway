@@ -359,6 +359,23 @@ func TestCatalogDeclaredAndDiscovered(t *testing.T) {
 		}
 	})
 
+	t.Run("a failing probe is an error once", func(t *testing.T) {
+		output := captureLogs(t)
+		b := newFakeBackend(t, "m")
+		c := testCatalog(t, EndpointOption{Name: "ep", BaseURL: b.URL})
+		b.Close()
+		for range 2 {
+			for range 3 {
+				c.probe(c.endpoints[0], time.Now())
+			}
+			c.setHealthy(c.endpoints[0], true) // up again, and off again
+		}
+		errors, downs := strings.Count(output.String(), "health check 'ep' failed"), strings.Count(output.String(), "is now unhealthy")
+		if errors != 2 || downs != 2 {
+			t.Errorf("logged %d failures and %d changes above debug, want one of each for each time it went down:\n%s", errors, downs, output)
+		}
+	})
+
 	t.Run("declared endpoint down since boot has no mismatch", func(t *testing.T) {
 		c := testCatalog(t, EndpointOption{Name: "ep", BaseURL: deadURL(t), Models: []string{"m"}})
 		if mm := c.endpoints[0].currentMismatch(); mm != nil {

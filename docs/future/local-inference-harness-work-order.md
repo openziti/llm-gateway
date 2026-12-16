@@ -147,7 +147,7 @@ type Claim struct {
 }
 ```
 
-These are the harness's own wire types, bound with `dd`, with no `json` tags. `claimed` is the runner's `stopped` for an engine a claim stopped, pending or held. The runner never names a unit on the wire.
+These are the harness's own wire types, bound with `dd`, with no `json` tags. `claimed` is any engine on a claim's list that is not running, pending or held, whatever its runner reports: an engine that exits non-zero when told to stop has not failed. One that cannot start on release reads `failed`, since the claim is gone by then. The runner never names a unit on the wire.
 
 The same handler also listens on a Unix socket, `$XDG_RUNTIME_DIR/llm-gateway/harness.sock`, created with mode `0600` inside a directory only the account can enter. The socket needs no token. Being able to open it means being logged in as the account that owns the engines, which is the authority the spec gives a person at the machine. With `XDG_RUNTIME_DIR` unset the socket is not opened and the harness says so once.
 

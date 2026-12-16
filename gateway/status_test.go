@@ -3,8 +3,11 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/michaelquigley/df/dd"
 	"github.com/openziti/llm-gateway/build"
+	"github.com/openziti/llm-gateway/harness"
 	"github.com/openziti/llm-gateway/keys"
 	"github.com/openziti/llm-gateway/providers"
 	"github.com/openziti/llm-gateway/status"
@@ -363,5 +367,68 @@ func TestRequestFeedAtTheWire(t *testing.T) {
 
 	for _, bad := range []string{"?after=nonsense", "?after=abc-x", "?limit=0", "?limit=ten"} {
 		assertRefusal(t, getStatus(t, g, statusRequestsPath+bad, "sk-owner"), http.StatusBadRequest, providers.ErrorTypeInvalidRequest)
+	}
+}
+
+// the package's tests run off utc wherever they are run, so a time that reaches
+// the wire unconverted shows.
+func TestMain(m *testing.M) {
+	time.Local = time.FixedZone("off-utc", -5*60*60)
+	os.Exit(m.Run())
+}
+
+func TestEveryStatusTimeIsUTC(t *testing.T) {
+	local := historyBase.In(time.Local)
+	claim := claimOn0(harness.ClaimPending, local)
+	claim.GraceUntil = &local
+	engine := qwen(harness.Running, local)
+	engine.LastChange = &harness.Change{When: local, Verb: "start"}
+	f := newFakeHarness(t, harness.State{
+		GPUs:    []harness.GPU{{Index: 0, MemoryUsedMiB: ref(int64(1)), MemoryTotalMiB: ref(int64(2)), OtherMiB: ref(int64(1)), UtilizationPct: ref(1.0)}},
+		Engines: []harness.Engine{engine}, Claims: []harness.Claim{claim},
+	})
+	g := catalogGateway(t, map[providers.ProviderType]providers.Provider{providers.ProviderOpenAI: &failingProvider{t: t, models: []providers.Model{{ID: "gpt"}}}},
+		serving("box-ep", providerBackend(t, &alternatingUsage{}).URL), providers.EndpointOption{Name: "spare", BaseURL: "http://127.0.0.1:1"})
+	g.startedAt = time.Now()
+	withKeys(t, g, keys.EntryConfig{Name: "michael", Key: "sk-owner", Level: "root"})
+	if rr := postAs(t, g, "sk-owner", "m", false); rr.Code != http.StatusOK {
+		t.Fatalf("completion = %d; %s", rr.Code, rr.Body.String())
+	}
+	postAs(t, g, "sk-owner", "no-such-model", false)
+	g.harnesses = &harnessSet{catalog: g.catalog, now: g.clock, sample: g.window.recordGPU}
+	g.harnesses.poll(t.Context(), g.harnesses.add("box", harness.NewClient(f.URL, testHarnessToken, &http.Client{Timeout: 5 * time.Second}), qwenLink))
+
+	found := make(map[string]bool)
+	var walk func(path string, value any)
+	walk = func(path string, value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, field := range value {
+				walk(path+"."+name, field)
+			}
+		case []any:
+			for _, item := range value {
+				walk(path, item)
+			}
+		case string:
+			if _, err := time.Parse(time.RFC3339Nano, value); err == nil {
+				found[path] = true
+				if !strings.HasSuffix(value, "Z") {
+					t.Errorf("%s = %s, want utc", path, value)
+				}
+			}
+		}
+	}
+	for _, route := range []string{statusSnapshotPath, statusWindowPath, statusRequestsPath} {
+		walk(strings.TrimPrefix(route, "/gateway/v1/"), wireBody(t, getStatus(t, g, route, "sk-owner")))
+	}
+	want := []string{
+		"requests.requests.at", "snapshot.endpoints.probed_at", "snapshot.hosted.fetched_at", "snapshot.hosts.claims.grace_until",
+		"snapshot.hosts.claims.since", "snapshot.hosts.engines.last_change.when", "snapshot.hosts.engines.since",
+		"snapshot.hosts.polled_at", "snapshot.started_at", "window.endpoints.buckets.start", "window.gpus.buckets.start",
+		"window.health.at", "window.models.buckets.start", "window.recent.at", "window.refusals.start",
+	}
+	if got := slices.Sorted(maps.Keys(found)); !slices.Equal(got, want) {
+		t.Errorf("times on the wire = %q, want %q", got, want)
 	}
 }

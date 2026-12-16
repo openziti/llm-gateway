@@ -8,6 +8,7 @@ import (
 
 	"github.com/michaelquigley/df/dd"
 	"github.com/openziti/llm-gateway/agora"
+	"github.com/openziti/llm-gateway/harness"
 	"github.com/openziti/llm-gateway/keys"
 	"github.com/openziti/llm-gateway/providers"
 	"github.com/openziti/llm-gateway/routing"
@@ -23,6 +24,17 @@ type Config struct {
 	APIKeys   *keys.Config
 	Tracing   *TracingConfig
 	TLS       *TLSConfig `dd:"tls"`
+	Harnesses []HarnessConfig
+}
+
+// HarnessConfig is one inference host's harness, which the hub dials at a
+// base_url or over a zrok share. the two share a token on either.
+type HarnessConfig struct {
+	Name           string
+	BaseURL        string
+	ZrokShareToken string
+	CACert         string `dd:"ca_cert"`
+	Token          string `dd:"token,+secret"`
 }
 
 // TLSConfig serves the local listener over https. it does not apply to the
@@ -88,6 +100,8 @@ type LocalEndpointConfig struct {
 	CACert         string `dd:"ca_cert"`
 	Weight         int
 	Models         []string // nil: discovered; non-nil: declared
+	Harness        string   // with engine: the engine behind this endpoint
+	Engine         string
 }
 
 type HealthCheckConfig struct {
@@ -149,6 +163,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err := cfg.validateProviders(); err != nil {
 		return nil, err
 	}
+	if err := cfg.validateHarnesses(); err != nil {
+		return nil, err
+	}
 	if err := cfg.validateTLS(); err != nil {
 		return nil, err
 	}
@@ -198,6 +215,16 @@ func (c *Config) expandEnv() error {
 					return err
 				}
 			}
+		}
+	}
+
+	for i := range c.Harnesses {
+		h := &c.Harnesses[i]
+		if err := expand(fmt.Sprintf("harnesses[%d].token", i), &h.Token); err != nil {
+			return err
+		}
+		if err := expand(fmt.Sprintf("harnesses[%d].base_url", i), &h.BaseURL); err != nil {
+			return err
 		}
 	}
 
@@ -387,6 +414,74 @@ func validateTrust(site, baseURL, defaultBaseURL, caCert, zrokToken, agoraTunnel
 	}
 	if !isHTTPS(baseURL) {
 		return fmt.Errorf("%s.ca_cert is set but %s.base_url is not https", site, site)
+	}
+	return nil
+}
+
+// validateHarnesses checks each harness the hub is to dial, and each endpoint's
+// link to an engine behind one. whether the harness knows that engine can only
+// be learned from it, and it may be down now.
+func (c *Config) validateHarnesses() error {
+	names := make(map[string]int, len(c.Harnesses))
+	for i, h := range c.Harnesses {
+		site := fmt.Sprintf("harnesses[%d]", i)
+		if strings.TrimSpace(h.Name) == "" {
+			return fmt.Errorf("%s.name is required", site)
+		}
+		if first, dup := names[h.Name]; dup {
+			return fmt.Errorf("%s.name '%s' is already used by harnesses[%d]", site, h.Name, first)
+		}
+		names[h.Name] = i
+		if err := harness.ValidateToken(h.Token); err != nil {
+			return fmt.Errorf("%s.token: %w", site, err)
+		}
+		if (h.BaseURL == "") == (h.ZrokShareToken == "") {
+			return fmt.Errorf("%s requires exactly one of base_url and zrok_share_token", site)
+		}
+		if err := validateTrust(site, h.BaseURL, "", h.CACert, h.ZrokShareToken, ""); err != nil {
+			return err
+		}
+		if err := validateBaseURL(site+".base_url", h.BaseURL); err != nil {
+			return err
+		}
+	}
+	if c.Providers == nil || c.Providers.Local == nil {
+		return nil
+	}
+	for i, ep := range c.Providers.Local.Endpoints {
+		site := fmt.Sprintf("providers.local.endpoints[%d]", i)
+		switch {
+		case ep.Harness == "" && ep.Engine == "":
+			continue
+		case ep.Harness == "":
+			return fmt.Errorf("%s.engine is set but %s.harness is empty", site, site)
+		case ep.Engine == "":
+			return fmt.Errorf("%s.harness is set but %s.engine is empty", site, site)
+		}
+		if _, declared := names[ep.Harness]; !declared {
+			return fmt.Errorf("%s.harness '%s' is not declared under harnesses", site, ep.Harness)
+		}
+		if ep.Models == nil {
+			return fmt.Errorf("%s is linked to an engine and must declare its models", site)
+		}
+	}
+	return nil
+}
+
+// refusePublicShare refuses to serve a hub that has harnesses on a public zrok
+// share, since control is offered on the same door. an existing share's mode
+// is asked of zrok.
+func (c *Config) refusePublicShare(requirePrivate func(token string) error) error {
+	if len(c.Harnesses) == 0 || c.Zrok == nil || c.Zrok.Share == nil || !c.Zrok.Share.Enabled {
+		return nil
+	}
+	if c.Zrok.Share.Mode == "public" {
+		return fmt.Errorf("zrok.share.mode 'public' cannot be used with harnesses configured; use a private share")
+	}
+	if token := c.Zrok.Share.Token; token != "" {
+		if err := requirePrivate(token); err != nil {
+			return fmt.Errorf("zrok.share.token, with harnesses configured: %w", err)
+		}
 	}
 	return nil
 }
