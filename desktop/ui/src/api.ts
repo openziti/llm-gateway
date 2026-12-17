@@ -47,6 +47,9 @@ export interface SetupRequest {
 
 export const setUp = (setup: SetupRequest) => request('POST', '/api/setup', setup)
 
+export const setDesktopSwitch = (setting: 'desktop_integrated' | 'start_at_login', enabled: boolean) =>
+  request('POST', '/api/settings', { [setting]: enabled })
+
 const hostPath = (host: string) => `/api/hub/hosts/${encodeURIComponent(host)}`
 
 export const operateEngine = (host: string, engine: string, verb: 'start' | 'stop') =>

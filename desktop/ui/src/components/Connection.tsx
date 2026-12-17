@@ -3,11 +3,16 @@ import type { ClientState } from '../types'
 import { changeLink, inWords } from '../words'
 import { Badge } from './Badge'
 import { Copy } from './Copy'
+import { DesktopSwitches } from './DesktopSwitches'
 
 // Connection is what every level sees: where the client stands, the door's
 // address, the models the key may use, and what came through the door. onChange
 // opens the setup form, and is left out while it is open.
-export function Connection({ client, onChange }: { client: ClientState; onChange?: () => void }) {
+export function Connection({ client, onChange, onSettingsSaved }: {
+  client: ClientState
+  onChange?: () => void
+  onSettingsSaved: () => void
+}) {
   const words = inWords(client)
   const requests = client.door.requests.toReversed()
   return (
@@ -49,6 +54,7 @@ export function Connection({ client, onChange }: { client: ClientState; onChange
             {changeLink}
           </button>
         )}
+        <DesktopSwitches settings={client.settings} onSaved={onSettingsSaved} />
       </section>
       <section className="card" aria-labelledby="door-title">
         <h2 id="door-title">Through this machine’s door</h2>

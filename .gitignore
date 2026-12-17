@@ -15,6 +15,7 @@ node_modules/
 /dist/
 /desktop/ui/dist/
 /desktop/llm-gateway-desktop
+/desktop/llm-gateway-desktop.exe
 
 # generated files
 .docusaurus

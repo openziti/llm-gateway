@@ -54,7 +54,9 @@ export function App() {
         {view === 'connection' && (settingUp || changing) && (
           <Setup client={state} onSaved={again} onClose={settingUp ? undefined : () => setChanging(false)} />
         )}
-        {view === 'connection' && <Connection client={state} onChange={settingUp || changing ? undefined : () => setChanging(true)} />}
+        {view === 'connection' && (
+          <Connection client={state} onChange={settingUp || changing ? undefined : () => setChanging(true)} onSettingsSaved={again} />
+        )}
         {view === 'lab' && <Lab snapshot={snapshot} window={window} allowed={state.models} controls={root ? controls : undefined} />}
         {view === 'requests' && <Requests feed={feed} actions={actions} />}
       </div>

@@ -12,6 +12,7 @@ require github.com/openziti/llm-gateway v0.0.0
 require (
 	github.com/go-openapi/runtime v0.29.3
 	github.com/michaelquigley/df v1.0.2
+	github.com/michaelquigley/dfw v0.1.7
 	github.com/michaelquigley/pfxlog v0.6.10
 	github.com/openziti/zrok/v2 v2.0.0-rc5
 	github.com/sirupsen/logrus v1.9.4
@@ -19,6 +20,8 @@ require (
 )
 
 require (
+	centrifuge.hectabit.org/HectaBit/webview_go v0.0.0-20240502074857-17ae24882d16 // indirect
+	fyne.io/systray v1.12.1 // indirect
 	github.com/TwiN/go-away v1.8.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
@@ -26,7 +29,7 @@ require (
 	github.com/dlclark/regexp2 v1.11.5 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/fatih/color v1.18.0 // indirect
-	github.com/fsnotify/fsnotify v1.9.0 // indirect
+	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/fullsailor/pkcs7 v0.0.0-20190404230743-d7302db945fa // indirect
 	github.com/ghodss/yaml v1.0.0 // indirect
 	github.com/go-faster/errors v0.7.1 // indirect
@@ -58,6 +61,7 @@ require (
 	github.com/go-openapi/validate v0.25.2 // indirect
 	github.com/go-resty/resty/v2 v2.17.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
+	github.com/godbus/dbus/v5 v5.1.0 // indirect
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/mux v1.8.1 // indirect

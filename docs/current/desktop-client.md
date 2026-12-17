@@ -4,7 +4,20 @@ The desktop client makes a lab's models appear on `localhost`. It holds one conn
 
 It also serves a page, the *window*, where the client is set up and where the lab can be watched and, with a `root` key, controlled.
 
-It is being built in stages, and so far it runs from a terminal with `serve`, and its window opens in a browser. There is no tray yet. It lives in [`desktop/`](../../desktop) as a Go module of its own, so that nothing it needs reaches the gateway's build. Building the page takes `npm`:
+## Build and run
+
+The client lives in [`desktop/`](../../desktop) as a Go module of its own. The gateway's build and `make test` need neither the page bundle nor native headers.
+
+On Linux, `make desktop` needs Go, npm, a C/C++ toolchain, and the GTK 3 and WebKitGTK 4.1 development headers (`libgtk-3-dev` and `libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Run these from the repository root.
+
+```bash
+make desktop
+./desktop/llm-gateway-desktop daemon
+```
+
+The tray needs an AppIndicator host on Linux. Its icon, tooltip, and disabled state line track the connection. Choose **Open Window** in the tray or run `./desktop/llm-gateway-desktop window` while the daemon is running. Closing the window leaves the local door open. **Quit** closes the tray and both listeners, ends the connection and deletes its zrok access, and closes any open native windows.
+
+To build the page without a native window and run in the foreground, use `serve`.
 
 ```bash
 make desktop-ui
@@ -15,11 +28,19 @@ go build -o llm-gateway-desktop .
 
 With `-tags no_ui` the client builds without `npm` and without the page. The window's API still answers.
 
-`serve` runs in the foreground until it is interrupted, and logs the window's address, such as `http://127.0.0.1:40091`. The system picks the port, so it changes at every start. On the way out `serve` deletes the access it made at zrok.
+`serve` works without a tray host. Open the window server's address from the log, such as `http://127.0.0.1:40091`, in a browser. The system picks the port at each start. When a daemon is running in a build without the `webview` tag, the `window` command prints its browser address. Interrupt `serve` to stop it and delete its access at zrok.
+
+The Windows client has been cross-compiled without the native window and is unverified on a Windows desktop. A native Windows build uses `make desktop` with a CGO-capable Windows toolchain and the WebView2 runtime. Windows desktop integration and start at login are deferred.
+
+## Desktop launcher and start at login
+
+On Linux, use **Add to my desktop** in the Connection view, or run `llm-gateway-desktop desktop integrate`. The launcher runs `daemon` using the binary's current absolute path. `desktop remove`, or turning off the same switch, removes the launcher and its hicolor icons from the user data directory (`$XDG_DATA_HOME`, default `~/.local/share`). If you move the binary, run integration again to refresh the launcher.
+
+**Start at login** is off by default. Once the client is set up, the Connection switch writes or removes the autostart entry under `$XDG_CONFIG_HOME/autostart` (default `~/.config/autostart`). This switch is independent of the desktop launcher. For a hand-written settings file, the daemon applies `start_at_login` when it starts.
 
 ## Setting up
 
-Open the window's address. Until the client is set up, the page asks for:
+Open the window from the tray, or open the address printed by `serve` in a browser. Until the client is set up, the page asks for:
 
 - **The share token**, from the hub's owner.
 - **A key**, from the hub's owner. This one is the client's own; an assistant is given its key separately, and it may be the same one.
@@ -40,7 +61,7 @@ hub:
   key: "sk-gw-..."                  # this client's own key
 door:
   port: 8484                        # optional; this is the default
-start_at_login: false               # optional; nothing acts on it yet
+start_at_login: false               # optional; Linux only
 ```
 
 The key is the client's own. The client uses it to ask the hub [what it is](status.md#who-am-i) and to fill the window. It never puts it on a request that comes through the door, and never sends it to the page.
@@ -58,7 +79,7 @@ Fields bind strictly, so a misspelled one is an error. The file is read again at
 
 ## States
 
-The client is always in exactly one state. Apart from being unable to open its door, nothing that goes wrong ends it: it shows the state in the window, logs it, and keeps trying, and comes back without a restart once the cause is fixed.
+The client is always in exactly one state. It shows the state in the tray and the window, logs it, and keeps trying. It comes back without a restart once the cause is fixed. If the local door cannot open, the client exits and reports the port error.
 
 | State | Meaning | What to do |
 |---|---|---|

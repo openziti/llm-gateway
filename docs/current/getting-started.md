@@ -452,6 +452,19 @@ The claim lets requests in flight finish, stops the engine, and keeps it off unt
 
 See [harness.md](harness.md) for running the harness as a service and claiming from the machine itself, and [status.md](status.md#control) for every control route.
 
+## 10. Connecting with the Desktop Client
+
+Give the person connecting a [persistent private zrok share](zrok.md#persistent-shares) and a gateway key. Grant their zrok account access if the share belongs to a different account.
+
+On Linux, build and start `llm-gateway-desktop` from the repository root.
+
+```bash
+make desktop
+./desktop/llm-gateway-desktop daemon
+```
+
+Choose **Open Window** from the tray and enter the share token and key. If the machine is new to zrok, the setup page asks for a zrok account token. When the tray reports *connected*, point the assistant at `http://127.0.0.1:8484/v1` and give the assistant its own gateway key. The tray keeps the local door running after the window closes. Build prerequisites, a browser mode, and the Linux launcher and login switches are in the [desktop client guide](desktop-client.md).
+
 ## Putting It All Together
 
 A full config combining all of the above:
@@ -541,5 +554,6 @@ tracing:
 - [multi-endpoint.md](multi-endpoint.md) -- weighted load balancing and failover
 - [harness.md](harness.md) -- engines and GPU claims on an inference host
 - [status.md](status.md) -- what the gateway reports, and control of its hosts
+- [desktop-client.md](desktop-client.md) -- use the hub from a desktop or laptop
 - [zrok.md](zrok.md) -- overlay networking for sharing and access
 - [metrics.md](metrics.md) -- Prometheus instruments and example queries

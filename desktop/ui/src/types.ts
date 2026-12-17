@@ -20,6 +20,14 @@ export interface ClientState {
   client_version: string
   zrok_enabled: boolean
   door: { url: string; requests: DoorRequest[] }
+  settings: DesktopSettings
+}
+
+export interface DesktopSettings {
+  configured: boolean
+  desktop_supported: boolean
+  desktop_integrated: boolean
+  start_at_login: boolean
 }
 
 // what the hub says, relayed as it came, from the gateway's status package.

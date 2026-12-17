@@ -15,6 +15,13 @@ import (
 	"github.com/openziti/llm-gateway/providers"
 )
 
+// Desktop applies the window's desktop settings on a supported platform.
+type Desktop interface {
+	Integrated() bool
+	SetIntegrated(bool) error
+	SetStartAtLogin(bool) error
+}
+
 // windowServer is what the client's window talks to: the page, the client's own
 // state and settings, and the hub's status and control with the client's key.
 // it is closed to web pages from elsewhere, and not to other programs on the
@@ -25,6 +32,7 @@ type windowServer struct {
 	relay   *hubRelay
 	address string
 	mux     *http.ServeMux
+	desktop Desktop
 
 	settingsMu sync.Mutex // one change to the settings, or to zrok, at a time
 }
@@ -154,32 +162,68 @@ func (s *windowServer) enable(w http.ResponseWriter, accountToken, service strin
 	return true
 }
 
-// handleSettings changes what can be changed once the client is set up.
+// handleSettings applies one desktop switch at a time.
 func (s *windowServer) handleSettings(w http.ResponseWriter, r *http.Request) {
+	var change struct {
+		DesktopIntegrated *bool
+		StartAtLogin      *bool
+	}
+	if !readRequest(w, r, &change) {
+		return
+	}
+	if change.DesktopIntegrated != nil && change.StartAtLogin != nil {
+		writeInvalid(w, http.StatusBadRequest, "change one desktop setting at a time")
+		return
+	}
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
+	if s.desktop == nil {
+		providers.WriteError(w, providers.NewAPIError("desktop integration and start at login are available on Linux", providers.ErrorTypeInvalidRequest), http.StatusNotImplemented)
+		return
+	}
+	if change.DesktopIntegrated != nil {
+		if err := s.desktop.SetIntegrated(*change.DesktopIntegrated); err != nil {
+			writeSettingsError(w, "changing desktop integration", err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	settings, err := loadSettings(s.hub.settingsPath)
 	if err != nil {
 		writeInvalid(w, http.StatusConflict, "the client is not set up yet")
 		return
 	}
-	change := windowSettings{StartAtLogin: settings.StartAtLogin}
-	if !readRequest(w, r, &change) {
+	if change.StartAtLogin == nil {
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	settings.StartAtLogin = change.StartAtLogin
-	s.save(w, settings)
+	previous := settings.StartAtLogin
+	settings.StartAtLogin = *change.StartAtLogin
+	if err := s.desktop.SetStartAtLogin(settings.StartAtLogin); err != nil {
+		writeSettingsError(w, "changing start at login", err)
+		return
+	}
+	if err := saveYAML(s.hub.settingsPath, settings); err != nil {
+		writeSettingsError(w, "saving settings", errors.Join(err, s.desktop.SetStartAtLogin(previous)))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // save writes the settings and has the connection read them at once.
 func (s *windowServer) save(w http.ResponseWriter, settings *Settings) {
 	if err := saveYAML(s.hub.settingsPath, settings); err != nil {
-		dl.Errorf("cannot save the settings: %v", err)
-		providers.WriteError(w, providers.NewAPIError(fmt.Sprintf("the settings cannot be saved: %v", err), providers.ErrorTypeServer), http.StatusInternalServerError)
+		writeSettingsError(w, "saving settings", err)
 		return
 	}
 	signal(s.hub.checkNow)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func writeSettingsError(w http.ResponseWriter, action string, err error) {
+	dl.Errorf("%s: %v", action, err)
+	providers.WriteError(w, providers.NewAPIError(fmt.Sprintf("%s: %v", action, err), providers.ErrorTypeServer), http.StatusInternalServerError)
 }
 
 func (s *windowServer) doorPort() int {

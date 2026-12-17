@@ -38,7 +38,10 @@ type windowDoorRequest struct {
 
 // windowSettings is what a page may read of the settings, and change.
 type windowSettings struct {
-	StartAtLogin bool
+	Configured        bool
+	DesktopSupported  bool
+	DesktopIntegrated bool
+	StartAtLogin      bool
 }
 
 func (s *windowServer) state() *windowState {
@@ -59,9 +62,7 @@ func (s *windowServer) state() *windowState {
 	if enabled, err := s.hub.zrok.enabled(); err == nil {
 		out.ZrokEnabled = enabled
 	}
-	if settings, err := loadSettings(s.hub.settingsPath); err == nil {
-		out.Settings.StartAtLogin = settings.StartAtLogin
-	}
+	out.Settings = s.readSettings()
 	for _, request := range s.door.requests() {
 		out.Door.Requests = append(out.Door.Requests, windowDoorRequest{
 			At:        request.At,
@@ -71,6 +72,20 @@ func (s *windowServer) state() *windowState {
 			Ended:     request.Ended,
 			DurationS: request.Duration.Seconds(),
 		})
+	}
+	return out
+}
+
+func (s *windowServer) readSettings() windowSettings {
+	// settings are replaced whole. a state read can proceed while setup calls zrok.
+	var out windowSettings
+	if settings, err := loadSettings(s.hub.settingsPath); err == nil {
+		out.Configured = true
+		out.StartAtLogin = settings.StartAtLogin
+	}
+	if s.desktop != nil {
+		out.DesktopSupported = true
+		out.DesktopIntegrated = s.desktop.Integrated()
 	}
 	return out
 }

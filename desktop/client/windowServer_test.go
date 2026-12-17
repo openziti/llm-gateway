@@ -412,6 +412,8 @@ func TestSettingsFromThePage(t *testing.T) {
 		r := newRig(t)
 		r.write(shareSetup + "door: {port: 9000}\n")
 		r.start()
+		desktop := &fakeDesktop{}
+		r.window.desktop = desktop
 		r.want(Connected)
 		if w := r.see(page("POST", "/api/settings", `{"start_at_login":true}`)); w.Code != http.StatusNoContent {
 			t.Fatalf("answered %d %s", w.Code, w.Body)
@@ -421,8 +423,11 @@ func TestSettingsFromThePage(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := Settings{Hub: HubSettings{ZrokShareToken: "lab-share", Key: clientKey}, Door: DoorSettings{Port: 9000}, StartAtLogin: true}
-		if *settings != want || !r.pageState().Settings.StartAtLogin {
+		if *settings != want || !r.pageState().Settings.StartAtLogin || !desktop.login {
 			t.Fatalf("settings = %+v", settings)
+		}
+		if w := r.see(page("POST", "/api/settings", `{"start_at_login":false}`)); w.Code != http.StatusNoContent || desktop.login {
+			t.Fatalf("disabling login answered %d %s, login = %v", w.Code, w.Body, desktop.login)
 		}
 		synctest.Wait()
 		if made, _, _ := r.zrok.state(); made != 1 {
@@ -432,5 +437,29 @@ func TestSettingsFromThePage(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantAPIError(t, r.see(page("POST", "/api/settings", "{}")), http.StatusConflict, providers.ErrorTypeInvalidRequest, "not set up yet")
+		for _, test := range []struct {
+			body       string
+			integrated bool
+		}{
+			{`{"desktop_integrated":true}`, true},
+			{`{"desktop_integrated":false}`, false},
+		} {
+			w := r.see(page("POST", "/api/settings", test.body))
+			if w.Code != http.StatusNoContent || r.pageState().Settings.DesktopIntegrated != test.integrated {
+				t.Fatalf("integration %s answered %d %s, integrated = %v", test.body, w.Code, w.Body, desktop.integrated)
+			}
+		}
 	})
+}
+
+type fakeDesktop struct{ integrated, login bool }
+
+func (d *fakeDesktop) Integrated() bool { return d.integrated }
+func (d *fakeDesktop) SetIntegrated(enabled bool) error {
+	d.integrated = enabled
+	return nil
+}
+func (d *fakeDesktop) SetStartAtLogin(enabled bool) error {
+	d.login = enabled
+	return nil
 }

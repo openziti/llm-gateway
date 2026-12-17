@@ -22,6 +22,7 @@ Most LLM proxies solve API translation. This one also solves the network problem
 - **OpenTelemetry metrics**: Prometheus-exported metrics for requests, latency, tokens, and endpoint health
 - **zrok integration**: Expose the gateway via zrok private or public shares
 - **Zero-trust backends**: Connect to any provider via zrok shares (no exposed ports)
+- **Desktop client**: Reach a lab's models through localhost and see or control the lab from a tray window. [Build and run the desktop client](docs/current/desktop-client.md).
 
 > **New here?** See the [Getting Started guide](docs/current/getting-started.md) for a step-by-step walkthrough from zero to a working gateway.
 
@@ -497,6 +498,7 @@ for chunk in stream:
 - [Multi-Endpoint Load Balancing](docs/current/multi-endpoint.md) -- weighted load balancing and failover
 - [Metrics](docs/current/metrics.md) -- Prometheus instruments and example queries
 - [Status Surface](docs/current/status.md) -- the gateway's own state under `/gateway/v1`, and `llm-gateway status`
+- [Desktop Client](docs/current/desktop-client.md) -- tray, local door, setup, and lab controls
 - [Streaming](docs/current/streaming.md) -- SSE streaming details
 - [zrok](docs/current/zrok.md) -- overlay networking for sharing and access
 - [Agora](docs/current/agora.md) -- Agora overlay networking for serving and dialing (peer transport to zrok)
