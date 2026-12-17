@@ -13,6 +13,8 @@ node_modules/
 
 # artifacts
 /dist/
+/desktop/ui/dist/
+/desktop/llm-gateway-desktop
 
 # generated files
 .docusaurus

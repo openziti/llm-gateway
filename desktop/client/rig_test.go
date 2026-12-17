@@ -26,6 +26,7 @@ const (
 	clientKey  = "sk-client-marker"
 	callerKey  = "sk-caller"
 	doorAt     = "127.0.0.1:8484"
+	windowAt   = "127.0.0.1:41234"
 	shareSetup = "hub:\n  zrok_share_token: lab-share\n  key: " + clientKey + "\n"
 )
 
@@ -81,15 +82,16 @@ func serve(t *testing.T, handler http.Handler) *pipeNet {
 // fakeHub accepts the client's key and the caller's, and records everything it
 // is sent.
 type fakeHub struct {
-	mu     sync.Mutex
-	seen   []*http.Request
-	whoAmI http.HandlerFunc // replaces the answer to whoami
-	v1     http.HandlerFunc // replaces the answer under /v1
+	mu      sync.Mutex
+	seen    []*http.Request
+	whoAmI  http.HandlerFunc // replaces the answer to whoami
+	v1      http.HandlerFunc // replaces the answer under /v1
+	gateway http.HandlerFunc // replaces the answer under /gateway/v1, but for whoami
 }
 
 func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
-	who, v1 := h.whoAmI, h.v1
+	who, v1, gateway := h.whoAmI, h.v1, h.gateway
 	if r.URL.Path != whoAmIPath {
 		h.seen = append(h.seen, r)
 	}
@@ -106,7 +108,9 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			panic(err)
 		}
 		w.Write(body)
-	case v1 != nil:
+	case strings.HasPrefix(r.URL.Path, hubPrefix) && gateway != nil:
+		gateway(w, r)
+	case strings.HasPrefix(r.URL.Path, "/v1") && v1 != nil:
 		v1(w, r)
 	default:
 		fmt.Fprint(w, "served")
@@ -117,6 +121,12 @@ func (h *fakeHub) answer(whoAmI, v1 http.HandlerFunc) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.whoAmI, h.v1 = whoAmI, v1
+}
+
+func (h *fakeHub) answerGateway(gateway http.HandlerFunc) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gateway = gateway
 }
 
 func (h *fakeHub) requests() []*http.Request {
@@ -140,6 +150,9 @@ type fakeZrok struct {
 	disabled  bool
 	createErr error
 	deleteErr error
+	enableErr error
+	address   string   // the service the machine is enabled on
+	enables   []string // every enabling asked for, as token@service
 	made      int
 	live      []string // access tokens registered and not deleted
 	deletes   []string // every deletion asked for, as access/share
@@ -156,6 +169,23 @@ func (z *fakeZrok) enabled() (bool, error) {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	return !z.disabled, nil
+}
+
+func (z *fakeZrok) service() (string, error) {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	return z.address, nil
+}
+
+func (z *fakeZrok) enable(accountToken, service string) error {
+	z.mu.Lock()
+	defer z.mu.Unlock()
+	z.enables = append(z.enables, accountToken+"@"+service)
+	if z.enableErr != nil {
+		return z.enableErr
+	}
+	z.disabled, z.address = false, service
+	return nil
 }
 
 func (z *fakeZrok) newAccess(shareToken string) (zrokAccess, error) {
@@ -224,6 +254,7 @@ type rig struct {
 	behind       *pipeNet // the hub's network, for putting back
 	conn         *connection
 	door         *door
+	window       *windowServer
 }
 
 func newRig(t *testing.T) *rig {
@@ -255,6 +286,9 @@ func (r *rig) start(prepare ...func(*connection)) {
 		p(r.conn)
 	}
 	r.door = newDoor(r.conn, doorAt)
+	r.window = newWindowServer(r.conn, r.door, windowAt, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "the page")
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	go r.conn.run(ctx)
 	r.t.Cleanup(func() {

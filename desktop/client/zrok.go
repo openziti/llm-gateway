@@ -12,6 +12,8 @@ import (
 // zrokOps is what the connection asks of zrok.
 type zrokOps interface {
 	enabled() (bool, error)
+	service() (string, error) // the address of the one this machine is enabled on
+	enable(accountToken, service string) error
 	newAccess(shareToken string) (zrokAccess, error)
 	deleteAccess(accessToken, shareToken string) error
 }
@@ -31,6 +33,19 @@ func (gatewayZrokOps) enabled() (bool, error) {
 		return false, err
 	}
 	return root.IsEnabled(), nil
+}
+
+func (gatewayZrokOps) service() (string, error) {
+	root, err := environment.LoadRoot()
+	if err != nil {
+		return "", err
+	}
+	address, _ := root.ApiEndpoint()
+	return address, nil
+}
+
+func (gatewayZrokOps) enable(accountToken, service string) error {
+	return enableZrok(accountToken, service)
 }
 
 func (gatewayZrokOps) newAccess(shareToken string) (zrokAccess, error) {

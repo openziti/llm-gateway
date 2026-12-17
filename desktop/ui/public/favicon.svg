@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- a door, standing open. -->
+  <rect width="64" height="64" rx="12" fill="#0f766e"/>
+  <path d="M18 52V12h28v40" fill="none" stroke="#fafaf7" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M18 12l17 7v38l-17-5z" fill="#fafaf7"/>
+  <circle cx="30" cy="37" r="2.5" fill="#0f766e"/>
+</svg>

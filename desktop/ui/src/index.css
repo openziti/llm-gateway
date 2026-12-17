@@ -1,0 +1,469 @@
+/* the house language for an instrument's page: warm paper, a serif for what
+   speaks, a mono for data, and quiet controls. PT Serif and JetBrains Mono are
+   embedded in the bundle; nothing is fetched from elsewhere. */
+:root {
+  /* each colour as light-dark(light, dark), following the system. */
+  --page: light-dark(#f3f1ea, #191816);
+  --paper: light-dark(#fafaf7, #211f1d);
+  --paper-deep: light-dark(#f0ede4, #2a2825);
+  --ink: light-dark(#1c1917, #e9e5dd);
+  --ink-muted: light-dark(#635d55, #a8a198);
+  --border: light-dark(#d6d1c4, #3d3934);
+  --accent: light-dark(#0f766e, #4fbfb3);
+  --on-accent: light-dark(#fafaf7, #14211f);
+  --accent-soft: light-dark(#dcebe7, #1f3a37);
+  --good: light-dark(#1d6b3c, #7fce9c);
+  --good-soft: light-dark(#e0eddf, #223a2b);
+  --warn: light-dark(#8a5208, #e6b566);
+  --warn-soft: light-dark(#f7ead0, #40321a);
+  --danger: light-dark(#a02d20, #f09a8c);
+  --danger-soft: light-dark(#f6e0da, #47241f);
+  --serif: 'PT Serif', Georgia, 'Times New Roman', serif;
+  --mono: 'JetBrains Mono', SFMono-Regular, Consolas, monospace;
+  color-scheme: light dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  background: var(--page);
+  color: var(--ink);
+  font: 15px/1.5 var(--serif);
+  margin: 0;
+}
+
+main {
+  margin: 0 auto;
+  max-width: 1080px;
+  padding: 18px 20px 40px;
+}
+
+header,
+.title-row,
+.row-line {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+h1 {
+  font-size: 22px;
+  margin: 0;
+}
+
+h2 {
+  font-size: 16px;
+  margin: 0;
+}
+
+p {
+  margin: 6px 0;
+}
+
+em {
+  color: var(--accent);
+}
+
+/* data: what is measured or named, not said. */
+.data,
+code,
+table,
+.names,
+.said,
+.badge,
+.tag,
+[role='tab'] {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.muted,
+.hint {
+  color: var(--ink-muted);
+}
+
+.hint {
+  font-size: 13px;
+}
+
+.said {
+  overflow-wrap: anywhere;
+}
+
+.bad {
+  color: var(--danger);
+}
+
+.strip {
+  color: var(--ink-muted);
+  margin: 0 0 10px;
+}
+
+.card {
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 14px;
+  padding: 18px 20px;
+}
+
+/* controls */
+button,
+input {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: inherit;
+  font: 13px/1.5 var(--serif);
+  padding: 4px 12px;
+}
+
+button {
+  background: var(--paper);
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--paper-deep);
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+button.quiet {
+  color: var(--ink-muted);
+  padding: 1px 8px;
+}
+
+button.link {
+  background: none;
+  border: 0;
+  color: var(--accent);
+  padding: 0;
+  text-align: left;
+  text-decoration: underline;
+}
+
+input {
+  background: var(--page);
+}
+
+input:not([type='radio']) {
+  font: 12.5px/1.6 var(--mono);
+  width: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button.change {
+  margin-top: 14px;
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.tabs {
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  gap: 4px;
+  margin: 12px 0 14px;
+}
+
+header + [id='view'],
+.newer + [id='view'],
+.notice + [id='view'] {
+  margin-top: 14px;
+}
+
+[role='tab'] {
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--ink-muted);
+  margin-bottom: -1px;
+  padding: 6px 12px;
+}
+
+[role='tab'][aria-selected='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* states */
+.badge,
+.tag {
+  background: var(--paper-deep);
+  border-radius: 4px;
+  font-size: 11.5px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.badge.good {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.badge.busy {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.badge.held {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.badge.bad,
+.tag.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.tag {
+  margin-left: 8px;
+}
+
+.notice,
+.warning {
+  background: var(--warn-soft);
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  margin: 8px 0;
+  padding: 8px 12px;
+}
+
+.notice {
+  align-items: baseline;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.newer {
+  color: var(--warn);
+  font-size: 13px;
+}
+
+/* setup, and the facts of a connection */
+.setup form,
+.facts {
+  align-items: baseline;
+  display: grid;
+  gap: 10px 16px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 12px 0 0;
+}
+
+.setup form .link,
+.setup form .actions {
+  grid-column: 2;
+}
+
+.setup form .actions {
+  margin-top: 0;
+}
+
+.facts dt,
+.setup form > label {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.names {
+  list-style: none;
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 0;
+}
+
+@media (max-width: 560px) {
+  .setup form,
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .setup form .link,
+  .setup form .actions {
+    grid-column: 1;
+  }
+}
+
+/* a host's GPUs and engines */
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.rows .row {
+  margin-left: 18px;
+}
+
+.controls {
+  margin-left: auto;
+}
+
+meter {
+  height: 10px;
+  width: 180px;
+}
+
+meter::-webkit-meter-bar {
+  background: var(--paper-deep);
+  border-color: var(--border);
+}
+
+meter::-webkit-meter-optimum-value {
+  background: var(--accent);
+}
+
+meter::-moz-meter-bar {
+  background: var(--accent);
+}
+
+/* tables */
+.scroll {
+  margin-top: 8px;
+  overflow: auto;
+}
+
+.scroll.tall {
+  max-height: 60vh;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  border-bottom: 1px solid var(--border);
+  padding: 5px 12px 5px 0;
+  text-align: left;
+  vertical-align: baseline;
+}
+
+th {
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  position: sticky;
+  top: 0;
+  white-space: nowrap;
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.number {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.number + :not(.number) {
+  padding-left: 12px;
+}
+
+.gap td {
+  background: var(--warn-soft);
+  color: var(--warn);
+  padding-left: 8px;
+}
+
+.member {
+  display: inline-block;
+  margin-right: 12px;
+  white-space: nowrap;
+}
+
+/* what was done, along a rail */
+.rail {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.rail li {
+  border-left: 1px solid var(--border);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  margin-left: 5px;
+  padding: 5px 0 5px 18px;
+  position: relative;
+}
+
+.rail li::before {
+  background: var(--paper);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  content: '';
+  height: 9px;
+  left: -5px;
+  position: absolute;
+  top: 12px;
+  width: 9px;
+}
+
+dialog {
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: inherit;
+  max-width: 520px;
+  padding: 20px 22px;
+  width: calc(100% - 40px);
+}
+
+dialog::backdrop {
+  background: rgb(28 25 23 / 45%);
+}
+
+dialog fieldset {
+  border: 0;
+  margin: 14px 0 0;
+  padding: 0;
+}
+
+dialog fieldset label {
+  display: block;
+}
+
+dialog legend {
+  color: var(--ink-muted);
+  font-size: 13px;
+  padding: 0;
+}

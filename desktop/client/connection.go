@@ -164,7 +164,7 @@ func (c *connection) pass(ctx context.Context) bool {
 		c.mu.Unlock()
 	}
 
-	who, answer, err := t.whoAmI(c.hub.Key, c.whoAmITimeout)
+	who, code, answer, err := t.whoAmI(c.whoAmITimeout)
 	switch {
 	case ctx.Err() != nil:
 		return false
@@ -179,7 +179,7 @@ func (c *connection) pass(ctx context.Context) bool {
 		return false
 	case who == nil:
 		// the hub answered, so the transport works and the requests on it stay.
-		c.settle(t, Status{State: KeyRefused, Detail: answer})
+		c.settle(t, Status{State: KeyRefused, Detail: answer, Answer: code})
 		return false
 	default:
 		c.settle(t, Status{State: Connected, WhoAmI: who})
@@ -199,7 +199,7 @@ func (c *connection) build(ctx context.Context) (*hubTransport, State, error) {
 		if err != nil {
 			return nil, NotSetUp, err
 		}
-		return newHubTransport(ctx, client, base, nil), "", nil
+		return newHubTransport(ctx, client, base, c.hub.Key, nil), "", nil
 	}
 
 	enabled, err := c.zrok.enabled()
@@ -219,7 +219,7 @@ func (c *connection) build(ctx context.Context) (*hubTransport, State, error) {
 		return nil, accessRefusal(err), err
 	}
 	c.registrations.add(registration{AccessToken: access.Token(), ShareToken: access.ShareToken()})
-	return newHubTransport(ctx, access.HTTPClient(), base, access), "", nil
+	return newHubTransport(ctx, access.HTTPClient(), base, c.hub.Key, access), "", nil
 }
 
 // retire takes the transport out of use, if there is one, and moves the state.
@@ -349,6 +349,18 @@ func (c *connection) acquire(ctx context.Context) (*hubTransport, State) {
 		if c.transport != nil && c.status.State.reachesHub() {
 			return c.transport, c.status.State
 		}
+	}
+	return nil, c.status.State
+}
+
+// ready returns the transport without waiting for one, or the state in its
+// place. the window asks again in a moment, so nothing is held back for it.
+func (c *connection) ready() (*hubTransport, State) {
+	c.noticeSleep()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transport != nil && c.status.State.reachesHub() {
+		return c.transport, c.status.State
 	}
 	return nil, c.status.State
 }

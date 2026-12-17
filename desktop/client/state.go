@@ -26,5 +26,6 @@ func (s State) reachesHub() bool {
 type Status struct {
 	State  State
 	Detail string         // what went wrong, when something did
+	Answer int            // the hub's status code, set only when the key is refused
 	WhoAmI *status.WhoAmI // set only when connected
 }

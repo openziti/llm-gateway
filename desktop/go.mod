@@ -2,11 +2,15 @@ module github.com/openziti/llm-gateway/desktop
 
 go 1.26.4
 
+// npm packages can carry go files of their own.
+ignore ./ui/node_modules
+
 replace github.com/openziti/llm-gateway => ../
 
 require github.com/openziti/llm-gateway v0.0.0
 
 require (
+	github.com/go-openapi/runtime v0.29.3
 	github.com/michaelquigley/df v1.0.2
 	github.com/michaelquigley/pfxlog v0.6.10
 	github.com/openziti/zrok/v2 v2.0.0-rc5
@@ -15,6 +19,7 @@ require (
 )
 
 require (
+	github.com/TwiN/go-away v1.8.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
@@ -36,7 +41,6 @@ require (
 	github.com/go-openapi/jsonpointer v0.22.5 // indirect
 	github.com/go-openapi/jsonreference v0.21.5 // indirect
 	github.com/go-openapi/loads v0.23.3 // indirect
-	github.com/go-openapi/runtime v0.29.3 // indirect
 	github.com/go-openapi/spec v0.22.4 // indirect
 	github.com/go-openapi/strfmt v0.26.0 // indirect
 	github.com/go-openapi/swag v0.25.5 // indirect

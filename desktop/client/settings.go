@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strings"
 
 	"github.com/michaelquigley/df/dd"
@@ -21,9 +22,9 @@ type Settings struct {
 // HubSettings names the hub by its zrok share or, for a hub on the same
 // network, by a URL. it stays comparable, so that a change can be noticed.
 type HubSettings struct {
-	ZrokShareToken string `dd:"zrok_share_token,+secret"`
-	BaseURL        string `dd:"base_url"`
-	CACert         string `dd:"ca_cert"`
+	ZrokShareToken string `dd:"zrok_share_token,+secret,+omitempty"`
+	BaseURL        string `dd:"base_url,+omitempty"`
+	CACert         string `dd:"ca_cert,+omitempty"`
 	Key            string `dd:"key,+secret"` // the client's own, for its window; never the door's
 }
 
@@ -35,7 +36,9 @@ type DoorSettings struct {
 // the error never carries the share's token or the key.
 func loadSettings(path string) (*Settings, error) {
 	settings := &Settings{Door: DoorSettings{Port: defaultDoorPort}}
-	if err := dd.BindYAMLFile(settings, path, dd.Strict()); err != nil {
+	if err := dd.BindYAMLFile(settings, path, dd.Strict()); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("there are no settings yet at '%s'", path)
+	} else if err != nil {
 		return nil, fmt.Errorf("read settings: %w", err)
 	}
 	if err := settings.validate(); err != nil {

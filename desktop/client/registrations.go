@@ -3,7 +3,6 @@ package client
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"slices"
 
 	"github.com/michaelquigley/df/dd"
@@ -63,24 +62,7 @@ func (r *registrations) sweep(zrok zrokOps) {
 // save logs a failure and goes on, since the list in memory still serves this
 // run.
 func (r *registrations) save() {
-	if err := r.write(); err != nil {
+	if err := saveYAML(r.path, r.file); err != nil {
 		dl.Errorf("cannot save the remembered zrok accesses: %v", err)
 	}
-}
-
-func (r *registrations) write() error {
-	dir := filepath.Dir(r.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".access-*.yaml")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	writeErr := dd.UnbindYAMLWriter(r.file, f)
-	if err := errors.Join(writeErr, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), r.path)
 }

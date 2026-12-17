@@ -132,8 +132,12 @@ func (d *door) unreachable(w http.ResponseWriter, r *http.Request, state State) 
 	if r.Context().Err() != nil {
 		return 0, endedFailed, false
 	}
-	apiErr := providers.NewAPIError(fmt.Sprintf("the hub cannot be reached: %s", state), providers.ErrorTypeServiceUnavailable)
+	apiErr := unreachableError(state)
 	return refuse(w, providers.StatusCodeForError(apiErr.Type), apiErr, endedFailed)
+}
+
+func unreachableError(state State) *providers.APIError {
+	return providers.NewAPIError(fmt.Sprintf("the hub cannot be reached: %s", state), providers.ErrorTypeServiceUnavailable)
 }
 
 // relayBody copies a response as it comes.

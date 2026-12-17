@@ -2,19 +2,37 @@
 
 The desktop client makes a lab's models appear on `localhost`. It holds one connection to the lab's gateway, the *hub*, and opens a *local door* that carries `/v1` there and back. An assistant on the same machine is given the door's address and a key, as it would be for any other API, and never learns about overlays.
 
-It is being built in stages, and so far it runs from a terminal with `serve`. There is no tray, window, or setup page yet. It lives in [`desktop/`](../../desktop) as a Go module of its own, so that nothing it needs reaches the gateway's build:
+It also serves a page, the *window*, where the client is set up and where the lab can be watched and, with a `root` key, controlled.
+
+It is being built in stages, and so far it runs from a terminal with `serve`, and its window opens in a browser. There is no tray yet. It lives in [`desktop/`](../../desktop) as a Go module of its own, so that nothing it needs reaches the gateway's build. Building the page takes `npm`:
 
 ```bash
+make desktop-ui
 cd desktop
 go build -o llm-gateway-desktop .
 ./llm-gateway-desktop serve
 ```
 
-`serve` runs in the foreground until it is interrupted. On the way out it deletes the access it made at zrok.
+With `-tags no_ui` the client builds without `npm` and without the page. The window's API still answers.
+
+`serve` runs in the foreground until it is interrupted, and logs the window's address, such as `http://127.0.0.1:40091`. The system picks the port, so it changes at every start. On the way out `serve` deletes the access it made at zrok.
+
+## Setting up
+
+Open the window's address. Until the client is set up, the page asks for:
+
+- **The share token**, from the hub's owner.
+- **A key**, from the hub's owner. This one is the client's own; an assistant is given its key separately, and it may be the same one.
+- **Your zrok account token**, only when this machine is not enabled with zrok. The client then enables it, as `zrok2 enable` would. The token goes into zrok's own environment, and the client keeps no copy.
+- **The address of your own zrok service**, behind a link, only if you run one. If the machine is already enabled on a different service, the page says so and nothing is changed.
+
+The share still has to [grant access](zrok.md#persistent-shares) to your zrok account, unless it belongs to the same one.
+
+Saving writes the settings file below and connects at once. Afterwards, *Change the share token or key* on the Connection view opens the same form, in any state. A field left empty keeps what is saved. The page cannot read the saved share token or key, so it shows neither. For a client set to a hub by URL, the form needs a share token, and saving replaces the URL with it.
 
 ## Settings
 
-The client reads one file, `llm-gateway-desktop/settings.yaml` in the user's config directory, which is `~/.config` on Linux unless `XDG_CONFIG_HOME` says otherwise. It holds a key, so create it with mode `0600`.
+The client reads one file, `llm-gateway-desktop/settings.yaml` in the user's config directory, which is `~/.config` on Linux unless `XDG_CONFIG_HOME` says otherwise. The window writes it, with mode `0600`. It can also be written by hand, and since it holds a key it wants the same mode.
 
 ```yaml
 hub:
@@ -25,9 +43,9 @@ door:
 start_at_login: false               # optional; nothing acts on it yet
 ```
 
-The key is the client's own. The client uses it to ask the hub [what it is](status.md#who-am-i) and never puts it on a request that comes through the door.
+The key is the client's own. The client uses it to ask the hub [what it is](status.md#who-am-i) and to fill the window. It never puts it on a request that comes through the door, and never sends it to the page.
 
-To reach the hub over zrok, the machine needs a zrok v2 environment (`zrok2 enable <accountToken>`), and the share has to [grant access](zrok.md#persistent-shares) to its account unless both belong to the same one. For a hub on the same network, name its URL in place of the share's token. With `https`, `ca_cert` can name a certificate authority to trust:
+For a hub on the same network, name its URL in place of the share's token; the setup page does not offer this. With `https`, `ca_cert` can name a certificate authority to trust:
 
 ```yaml
 hub:
@@ -40,20 +58,44 @@ Fields bind strictly, so a misspelled one is an error. The file is read again at
 
 ## States
 
-The client is always in exactly one state. Apart from being unable to open its door, nothing that goes wrong ends it: it logs the state and keeps trying, and comes back without a restart once the cause is fixed.
+The client is always in exactly one state. Apart from being unable to open its door, nothing that goes wrong ends it: it shows the state in the window, logs it, and keeps trying, and comes back without a restart once the cause is fixed.
 
 | State | Meaning | What to do |
 |---|---|---|
-| not set up | the settings are missing, incomplete, or cannot be read | fix the file; the log says what is wrong with it |
-| no zrok environment | the settings name a share and this machine is not enabled with zrok | run `zrok2 enable` |
-| share not found | zrok does not know the share's token | check the token with the hub's owner |
+| not set up | the settings are missing, incomplete, or cannot be read | fill in the setup page, or fix the file; the window and the log say what is wrong with it |
+| no zrok environment | the settings name a share and this machine is not enabled with zrok | give the setup page your zrok account token, or run `zrok2 enable` |
+| share not found | zrok does not know the share's token | check the token with the hub's owner, and correct it in the window |
 | not granted | the share exists and this zrok account may not access it | ask the hub's owner to grant the account |
 | connecting | the first answer is being waited for, or zrok itself cannot be reached | wait, or check the network |
 | hub unreachable | the hub does not answer behind its share or URL | check the hub |
-| key refused | the hub answers, but not with who the client is; usually it does not accept the key | check the key if the log says the hub answered `401`; otherwise the log has what it answered |
+| key refused | the hub answers, but not with who the client is; usually it does not accept the key | check the key if the hub answered `401`, and correct it in the window; otherwise see what it answered, in the window or the log |
 | connected | the hub accepted the key | |
 
-Any answer to the client's question that is not an identity counts as *key refused*, since the hub can plainly be reached; the log has what it answered. A gateway too old to know the question reads that way. The door works in that state, because every request brings a key of its own.
+Any answer to the client's question that is not an identity counts as *key refused*, since the hub can plainly be reached. A gateway too old to know the question reads that way. The door works in that state, because every request brings a key of its own.
+
+## The window
+
+What the page shows depends on the [level](api-keys.md#levels) of the client's key:
+
+| Level | Views |
+|---|---|
+| any | **Connection:** the state and what to do about it, the door's address, the models the key may use, and the last requests through the door |
+| `read-only` | and **Lab:** each host with its GPUs, engines, and claims, and each model with who serves it and its last hour |
+| `root` | and **Requests:** the hub's request feed and its log of actions; on **Lab**, the controls |
+
+The page decides nothing about access. The hub leaves out what a level may not see and refuses what it may not do, and a refusal is shown on the row it was for, in the hub's words. The views past Connection need the hub, and are gone while it cannot be reached.
+
+With a `root` key an engine can be started and stopped, and a GPU claimed and released, as [over the gateway's API](status.md#control). Claiming first says which engines will stop, and warns when a model would be left with nothing serving it. It takes an optional note, and either lets requests in progress finish, up to the host's grace, or cuts them off.
+
+A `503` after using a control means the connection broke, not that nothing happened. The hub may have acted, and the lab's state shows whether it did.
+
+The page asks for news every two seconds while it is open. Nothing is asked of the hub on its behalf while it is closed.
+
+### Who can reach it
+
+The window has no login. It listens on `127.0.0.1` only, and refuses a request whose `Host` is not its own address or whose `Origin` is not its own page, so no website open in the browser can use it, or show it inside a page.
+
+**Known limit: any program on the machine, and any other account on it, can reach the window and act with the client's key.** With a `root` key, that includes stopping engines and claiming GPUs. The key itself is never shown. The port is different at every start, which is not protection. On a machine that others use, give the client a `read-only` key.
 
 ## The local door
 
