@@ -70,7 +70,7 @@ A key carries a level, and the level decides what it may read and do on the [sta
 | `read-only` | inference, plus the status snapshot and window. |
 | `root` | inference, the snapshot and window, plus the request feed and actions log, which name keys, and [control](status.md#control) of the inference hosts. |
 
-A `read-only` key never sees a key name or a per-key number, so someone sharing the gateway's capacity can find out whether a host is up without learning who else is using it.
+A `read-only` caller can find out whether a host is up without seeing anyone else's key name or any per-key usage figures. Its own key name comes back from [`whoami`](status.md#who-am-i).
 
 A `root` key can start and stop every engine and claim and release every GPU on the hosts listed under [`harnesses`](configuration.md#inference-hosts), and its name goes on what it does, in the [actions log](status.md#the-actions-log) and on the host. It can do no more than that to a host: a harness acts only on the engines its own config declares. In the snapshot it also sees who claimed a GPU, the note, and who last started or stopped each engine and why.
 
